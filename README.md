@@ -49,6 +49,15 @@ and ask you to choose. Pick the new account and carry on. Set
 `"resume_prompt": "continue"` in `~/.aswap/config.json` to send a message
 automatically after a switch.
 
+## Updates
+
+Every `aswap run` checks GitHub for a newer release in the background, so
+claude starts without waiting. If a newer version is found, aswap says so
+before claude starts on the next run, or after claude exits if the check
+finished during this run. It only reads the `releases/latest` redirect, so
+it does not use the GitHub API quota. `aswap version` checks right away.
+Turn it off with `ASWAP_NO_UPDATE_CHECK=1`. Local `dev` builds never check.
+
 ## Limits
 
 - Each profile is used at most once per `aswap run`. When every account is

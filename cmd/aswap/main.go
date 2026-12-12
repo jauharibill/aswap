@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,10 +19,12 @@ import (
 	"github.com/jauharibill/aswap/internal/config"
 	"github.com/jauharibill/aswap/internal/profile"
 	"github.com/jauharibill/aswap/internal/run"
+	"github.com/jauharibill/aswap/internal/update"
 )
 
 // version is set at release build time (-ldflags "-X main.version=vX.Y.Z").
-var version = "dev"
+// Without it, the version from `go install …@vX.Y.Z` is used, or "dev".
+var version string
 
 const usage = `aswap — run Claude Code across your own Claude accounts
 
@@ -36,12 +39,16 @@ const usage = `aswap — run Claude Code across your own Claude accounts
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
   aswap remove <name>        drop a profile from the list (its folder is kept)
-  aswap version              print the version
+  aswap version              print the version and check for a newer release
+
+Every "aswap run" checks GitHub for a newer release without delaying claude.
+Turn it off with ASWAP_NO_UPDATE_CHECK=1.
 
 Tip: alias claude='aswap run'
 `
 
 func main() {
+	update.SetLDVersion(version)
 	if len(os.Args) < 2 {
 		fmt.Print(usage)
 		os.Exit(2)
@@ -61,8 +68,7 @@ func dispatch(cmd string, args []string) (int, error) {
 	case "init":
 		return 0, cmdInit()
 	case "version", "--version", "-v":
-		fmt.Println("aswap", version)
-		return 0, nil
+		return 0, cmdVersion()
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0, nil
@@ -83,7 +89,10 @@ func dispatch(cmd string, args []string) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		return run.Run(cfg, opts, rest)
+		upd := update.Start(printNotice)
+		code, err := run.Run(cfg, opts, rest)
+		upd.Finish(printNotice, 2*time.Second)
+		return code, err
 	case "sync":
 		return 0, cmdSync(cfg)
 	case "reset":
@@ -95,6 +104,27 @@ func dispatch(cmd string, args []string) (int, error) {
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return 2, fmt.Errorf("unknown command %q", cmd)
+}
+
+func printNotice(s string) { fmt.Fprintln(os.Stderr, s) }
+
+func cmdVersion() error {
+	cur := update.Current()
+	fmt.Println("aswap", cur)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s, err := update.Check(ctx)
+	switch {
+	case err != nil:
+		fmt.Println("could not check for a newer release:", err)
+	case update.Newer(cur, s.Latest):
+		fmt.Println(update.Notice(s.Latest))
+	case cur == "dev":
+		fmt.Println("latest release:", s.Latest, "(this is a local build)")
+	default:
+		fmt.Println("up to date (latest release:", s.Latest+")")
+	}
+	return nil
 }
 
 func runFlags(args []string) (run.Options, []string, error) {
