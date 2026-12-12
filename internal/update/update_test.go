@@ -9,9 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +145,6 @@ func TestUpToDateIsQuiet(t *testing.T) {
 	}
 }
 
-
 func TestDetect(t *testing.T) {
 	dir := t.TempDir()
 	look := func(name string) (string, error) { return "/usr/bin/" + name, nil }
@@ -167,11 +166,14 @@ func TestDetect(t *testing.T) {
 	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.0", look); p.Method != GoInstall || p.Tool != "/usr/bin/go" {
 		t.Errorf("go install: %+v", p)
 	}
-	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.1-0.20261212-abc+dirty", look); p.Method != Unknown {
+	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.1-0.20261212-abc+dirty", look); p.Method != Binary || !p.Local {
 		t.Errorf("dirty build: %+v", p)
 	}
-	if p := detect(filepath.Join(dir, "aswap"), "", "(devel)", look); p.Method != Unknown {
+	if p := detect(filepath.Join(dir, "aswap"), "", "(devel)", look); p.Method != Binary || !p.Local {
 		t.Errorf("devel: %+v", p)
+	}
+	if p := detect("/no/such/dir/aswap", "", "(devel)", look); p.Method != Unknown || !strings.Contains(p.Reason, "local build") {
+		t.Errorf("unwritable local build: %+v", p)
 	}
 }
 

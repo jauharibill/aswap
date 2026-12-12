@@ -162,7 +162,7 @@ func cmdVersion() error {
 	case update.Newer(cur, s.Latest):
 		fmt.Println(update.Notice(s.Latest))
 	case cur == "dev":
-		fmt.Println("latest release:", s.Latest, "(this is a local build)")
+		fmt.Println("latest release:", s.Latest, "(this is a local build; aswap update installs the release)")
 	default:
 		fmt.Println("up to date (latest release:", s.Latest+")")
 	}
@@ -186,12 +186,10 @@ func cmdUpdate(args []string) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("could not check for a newer release: %w", err)
 	}
-	if !update.Newer(cur, s.Latest) {
-		if cur == "dev" {
-			fmt.Printf("This is a local build; the latest release is %s.\n", s.Latest)
-		} else {
-			fmt.Printf("aswap %s is up to date (latest release: %s).\n", cur, s.Latest)
-		}
+	// A "dev" build has no version to compare; asked to update, it is
+	// replaced by the latest release.
+	if cur != "dev" && !update.Newer(cur, s.Latest) {
+		fmt.Printf("aswap %s is up to date (latest release: %s).\n", cur, s.Latest)
 		return 0, nil
 	}
 	plan := update.Detect()
@@ -199,7 +197,11 @@ func cmdUpdate(args []string) (int, error) {
 		fmt.Printf("aswap %s is available (you have %s).\n", s.Latest, cur)
 		return 1, errors.New(plan.Reason)
 	}
-	fmt.Printf("aswap %s is available (you have %s).\nInstalled with %s: %s\n", s.Latest, cur, plan.Method, plan.Command(s.Latest))
+	how := "Installed with " + plan.Method.String()
+	if plan.Local {
+		how = "Local build, replaced by the release binary"
+	}
+	fmt.Printf("aswap %s is available (you have %s).\n%s: %s\n", s.Latest, cur, how, plan.Command(s.Latest))
 	if checkOnly {
 		fmt.Println("Run `aswap update` to install it.")
 		return 0, nil

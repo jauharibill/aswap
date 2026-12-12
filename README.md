@@ -191,8 +191,10 @@ it does not use the GitHub API quota. `aswap version` checks right away.
 `aswap update` installs the newest release the same way aswap was installed:
 `brew upgrade` for Homebrew, `go install …@<tag>` for Go, and for a release
 binary it downloads the archive, checks its SHA-256 against `checksums.txt`
-and replaces the binary. `aswap update --check` only tells you what it would do.
-Turn it off with `ASWAP_NO_UPDATE_CHECK=1`. Local `dev` builds never check.
+and replaces the binary. A build from source (`go build`, `go install ./cmd/aswap`)
+is replaced by the release binary the same way. `aswap update --check` only
+tells you what it would do. Turn the check off with `ASWAP_NO_UPDATE_CHECK=1`;
+unversioned `dev` builds never check on their own.
 
 ## Limits
 

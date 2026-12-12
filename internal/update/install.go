@@ -55,6 +55,7 @@ type Plan struct {
 	Exe    string // the running executable, symlinks resolved
 	Tool   string // brew or go binary, when needed
 	Reason string // why Method is Unknown
+	Local  bool   // a build from source, replaced by the release binary
 }
 
 // Command describes the install for display.
@@ -65,7 +66,11 @@ func (p Plan) Command(tag string) string {
 	case GoInstall:
 		return "go install " + Module + "@" + tag
 	case Binary:
-		return "download " + AssetName(tag) + ", verify SHA-256, replace " + p.Exe
+		what := p.Exe
+		if p.Local {
+			what = "the local build " + p.Exe
+		}
+		return "download " + AssetName(tag) + ", verify SHA-256, replace " + what
 	}
 	return ""
 }
@@ -108,13 +113,7 @@ func detect(exe, ld, modVersion string, lookPath func(string) (string, error)) P
 		return p
 	}
 	if ld != "" {
-		p.Method = Binary
-		if err := writableDir(filepath.Dir(exe)); err != nil {
-			p.Method = Unknown
-			p.Reason = "the release binary is in a folder aswap cannot write (" + filepath.Dir(exe) +
-				"); download the new release from https://github.com/" + Repo + "/releases/latest"
-		}
-		return p
+		return binaryPlan(p, "the release binary")
 	}
 	if parse(modVersion) != nil && !strings.Contains(modVersion, "+dirty") {
 		goBin, err := lookPath("go")
@@ -125,7 +124,22 @@ func detect(exe, ld, modVersion string, lookPath func(string) (string, error)) P
 		p.Method, p.Tool = GoInstall, goBin
 		return p
 	}
-	p.Reason = "this is a local build; update the source (git pull) and rebuild"
+	// A build from a checkout (go build, go install ./cmd/aswap, a dirty
+	// tree): replace it with the release binary for this platform.
+	p.Local = true
+	return binaryPlan(p, "this local build")
+}
+
+// binaryPlan replaces p.Exe in place with the release archive's binary,
+// if its folder is writable.
+func binaryPlan(p Plan, what string) Plan {
+	dir := filepath.Dir(p.Exe)
+	if err := writableDir(dir); err != nil {
+		p.Reason = what + " is in a folder aswap cannot write (" + dir +
+			"); download the new release from https://github.com/" + Repo + "/releases/latest"
+		return p
+	}
+	p.Method = Binary
 	return p
 }
 
