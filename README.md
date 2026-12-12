@@ -70,8 +70,15 @@ Turn it off with `ASWAP_NO_UPDATE_CHECK=1`. Local `dev` builds never check.
 
 ## Install
 
-Download an archive for your OS from
-[Releases](https://github.com/jauharibill/aswap/releases), or:
+Homebrew (macOS or Linux):
+
+```sh
+brew install jauharibill/tap/aswap
+brew upgrade jauharibill/tap/aswap   # later, to update
+```
+
+Or with Go, or download an archive for your OS from
+[Releases](https://github.com/jauharibill/aswap/releases):
 
 ```sh
 go install github.com/jauharibill/aswap/cmd/aswap@latest

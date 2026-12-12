@@ -111,6 +111,9 @@ func printNotice(s string) { fmt.Fprintln(os.Stderr, s) }
 func cmdVersion() error {
 	cur := update.Current()
 	fmt.Println("aswap", cur)
+	if os.Getenv("ASWAP_NO_UPDATE_CHECK") != "" {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s, err := update.Check(ctx)

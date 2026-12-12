@@ -136,3 +136,20 @@ func TestUpToDateIsQuiet(t *testing.T) {
 		t.Fatalf("printed %q", got)
 	}
 }
+
+func TestHowToUpdate(t *testing.T) {
+	for _, c := range []struct {
+		exe  string
+		goi  bool
+		want string
+	}{
+		{"/opt/homebrew/Cellar/aswap/0.2.0/bin/aswap", false, "brew upgrade jauharibill/tap/aswap"},
+		{"/usr/local/Cellar/aswap/0.2.0/bin/aswap", true, "brew upgrade"},
+		{"/home/me/go/bin/aswap", true, "go install github.com/jauharibill/aswap/cmd/aswap@v0.3.0"},
+		{"/usr/local/bin/aswap", false, "releases/latest"},
+	} {
+		if got := howToUpdate(c.exe, c.goi, "v0.3.0"); !strings.Contains(got, c.want) {
+			t.Errorf("howToUpdate(%q, %v) = %q", c.exe, c.goi, got)
+		}
+	}
+}

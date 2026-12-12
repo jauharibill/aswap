@@ -166,13 +166,24 @@ func parse(v string) []int {
 	return out
 }
 
+// TapFormula is the Homebrew formula: brew install jauharibill/tap/aswap.
+const TapFormula = "jauharibill/tap/aswap"
+
 // Notice is the message shown when latest is newer than the running build.
 func Notice(latest string) string {
-	how := "download it from https://github.com/" + Repo + "/releases/latest"
-	if viaGoInstall() {
-		how = "run: go install github.com/" + Repo + "/cmd/aswap@" + latest
+	exe, _ := os.Executable()
+	return fmt.Sprintf("[aswap] update available: %s → %s (%s)", Current(), latest, howToUpdate(exe, viaGoInstall(), latest))
+}
+
+// howToUpdate says how to get latest, given how this binary was installed.
+func howToUpdate(exe string, goInstall bool, latest string) string {
+	switch {
+	case strings.Contains(filepath.ToSlash(exe), "/Cellar/aswap/"):
+		return "run: brew upgrade " + TapFormula
+	case goInstall:
+		return "run: go install github.com/" + Repo + "/cmd/aswap@" + latest
 	}
-	return fmt.Sprintf("[aswap] update available: %s → %s (%s)", Current(), latest, how)
+	return "download it from https://github.com/" + Repo + "/releases/latest"
 }
 
 // Enabled reports whether update checks are on: they are unless
