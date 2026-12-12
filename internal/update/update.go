@@ -103,6 +103,9 @@ func fetchLatest(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "aswap/"+Current())
+	// Without an Accept header GitHub served a redirect to the previous
+	// release for several minutes after a new one; curl's */* got the new one.
+	req.Header.Set("Accept", "*/*")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
