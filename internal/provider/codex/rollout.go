@@ -146,22 +146,35 @@ func parseLine(b []byte) (hit, bool) {
 	return hit{}, false
 }
 
-// fromRateLimits turns a usage snapshot into a limit when a window is
-// full, or into a snapshot that dates a later error.
+// fromRateLimits turns a usage snapshot into a limit, or into a
+// snapshot that dates a later error.
+//
+// A window at 100% is not enough on its own: codex writes a token_count
+// after every model response, so switching on it would stop codex in
+// the middle of a turn, and on some plans a full window still bills
+// against credits instead of blocking. The limit is taken from
+// rate_limit_reached_type, which the backend sets when it actually
+// refused the request. A plain full window only dates the reset.
 func fromRateLimits(rl *rateLimits, h hit) (hit, bool) {
 	type named struct {
 		name string
 		w    *window
 	}
 	reached := rl.RateLimitReachedType != nil && *rl.RateLimitReachedType != ""
+	if !reached {
+		h.snapshot = true
+		if w := latestReset(rl); w != nil && w.ResetsAt != nil {
+			h.resetsAt = time.Unix(*w.ResetsAt, 0)
+		}
+		return h, true
+	}
 	var best *window
 	var bestName string
 	for _, c := range []named{{"five_hour", rl.Primary}, {"weekly", rl.Secondary}} {
 		if c.w == nil {
 			continue
 		}
-		full := c.w.UsedPercent >= 100
-		if !full && !reached {
+		if c.w.UsedPercent < 100 {
 			continue
 		}
 		// Prefer the window that resets last: that is the one really
@@ -171,28 +184,36 @@ func fromRateLimits(rl *rateLimits, h hit) (hit, bool) {
 		}
 	}
 	if best == nil {
-		// Nothing is full. Remember the newest reset times anyway.
-		h.snapshot = true
-		if w := firstWindow(rl); w != nil && w.ResetsAt != nil {
-			h.resetsAt = time.Unix(*w.ResetsAt, 0)
+		// The backend refused the request but no window reads as full:
+		// take the reset time from whichever window has one.
+		best, bestName = latestReset(rl), "usage_limit"
+	}
+	h.limit, h.kind = true, bestName
+	if best == nil {
+		// No window reads as full: say why the backend refused instead
+		// (credits depleted, a workspace limit, …).
+		if rl.RateLimitReachedType != nil {
+			h.kind = *rl.RateLimitReachedType
 		}
 		return h, true
 	}
-	h.limit, h.kind = true, bestName
 	if best.ResetsAt != nil {
 		h.resetsAt = time.Unix(*best.ResetsAt, 0)
-	}
-	if rl.RateLimitReachedType != nil && *rl.RateLimitReachedType != "" {
-		h.kind = *rl.RateLimitReachedType
 	}
 	return h, true
 }
 
-func firstWindow(rl *rateLimits) *window {
-	if rl.Primary != nil {
-		return rl.Primary
+// latestReset is the window that resets last: the one really blocking
+// the account.
+func latestReset(rl *rateLimits) *window {
+	best := rl.Primary
+	if best == nil {
+		return rl.Secondary
 	}
-	return rl.Secondary
+	if rl.Secondary != nil && later(rl.Secondary, best) {
+		return rl.Secondary
+	}
+	return best
 }
 
 func later(a, b *window) bool {

@@ -28,7 +28,7 @@ func (Provider) Passthrough(args []string) bool { return Parse(args).Subcommand 
 // run on this machine, not only aswap's.
 func (Provider) Prepare(cfg *config.Config, p config.Profile) error {
 	if p.Integration == "" || p.Credential == "" {
-		return fmt.Errorf("profile %q is missing its OpenCode account: set integration and credential (see `opencode auth list`)", p.Name)
+		return fmt.Errorf("profile %q is missing its OpenCode account: set integration and credential to the integration id and the account label `opencode auth list` shows", p.Name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -46,9 +46,9 @@ func (Provider) Prepare(cfg *config.Config, p config.Profile) error {
 // background server, which may still be signed in as another account.
 func (Provider) Start(cfg *config.Config, p config.Profile, args []string, cwd string) (provider.Launch, error) {
 	parsed := Parse(args)
-	l := provider.Launch{Args: args, Watch: true}
+	l := provider.Launch{Args: args, Watch: true, Switch: true}
 	if !parsed.Standalone && !cfg.OpencodeSharedServer {
-		l.Args = append([]string{"--standalone"}, args...)
+		l.Args = withStandalone(args)
 	}
 	switch {
 	case parsed.SessionID != "":
@@ -60,21 +60,34 @@ func (Provider) Start(cfg *config.Config, p config.Profile, args []string, cwd s
 		}
 	}
 	if parsed.Worktree {
-		l.Watch, l.Note = false, "--worktree: opencode runs in another folder, so aswap cannot watch for limits in this run"
+		l.Watch, l.Switch = false, false
+		l.Note = "--worktree: opencode runs in another folder, so aswap cannot watch for limits in this run"
 		return l, nil
 	}
 	if !haveSQLite() {
-		l.Watch, l.Note = false, ErrNoSQLite.Error()
+		l.Watch, l.Switch = false, false
+		l.Note = ErrNoSQLite.Error()
 	}
 	return l, nil
 }
 
 func (Provider) Resume(args []string, sessionID, prompt string) []string {
-	out := Parse(args).ResumeArgs(sessionID, prompt)
-	if !Parse(args).Standalone {
-		out = append([]string{"--standalone"}, out...)
+	parsed := Parse(args)
+	out := parsed.ResumeArgs(sessionID, prompt)
+	if !parsed.Standalone {
+		out = withStandalone(out)
 	}
 	return out
+}
+
+// withStandalone adds --standalone. The flag goes after the
+// subcommand: before it, "run" would be read as the directory to work
+// in, which is opencode's first positional argument.
+func withStandalone(args []string) []string {
+	if len(args) > 0 && args[0] == "run" {
+		return append([]string{"run", "--standalone"}, args[1:]...)
+	}
+	return append([]string{"--standalone"}, args...)
 }
 
 func (Provider) Watch(cfg *config.Config, p config.Profile, cwd, sessionID string, since time.Time) provider.Watcher {
@@ -98,7 +111,7 @@ func (Provider) AuthStatus(cfg *config.Config, p config.Profile) (provider.Auth,
 	}
 	a := provider.Auth{Method: p.Integration, Email: p.Credential}
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, p.Credential) {
+		if strings.Contains(strings.ToLower(line), strings.ToLower(p.Credential)) {
 			a.LoggedIn = true
 			break
 		}

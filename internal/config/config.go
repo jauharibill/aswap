@@ -119,12 +119,12 @@ func MainClaudeJSON() string {
 	return filepath.Join(userHome(), ".claude.json")
 }
 
-// MainCodexDir is the default Codex home (~/.codex or $CODEX_HOME).
+// MainCodexDir is the Codex home of the default profile: ~/.codex.
+// The ambient CODEX_HOME is deliberately ignored, because a profile
+// with no directory of its own runs codex with CODEX_HOME unset, and
+// the two would otherwise point at different accounts.
 func MainCodexDir() string {
 	if d := os.Getenv("ASWAP_MAIN_CODEX_DIR"); d != "" {
-		return d
-	}
-	if d := os.Getenv("CODEX_HOME"); d != "" {
 		return d
 	}
 	return filepath.Join(userHome(), ".codex")

@@ -11,19 +11,46 @@ import (
 // tagged by "type". Only token_count and the error on a finished turn
 // are persisted by codex; its live Error events are not.
 
-func tokenCount(primary, secondary string) string {
-	return fmt.Sprintf(`{"timestamp":"`+time.Now().Format(time.RFC3339)+`","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":null,"limit_name":null,"primary":%s,"secondary":%s,"credits":null,"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":null}}}`, primary, secondary)
+// tokenCount is the usage snapshot codex writes after every response.
+func tokenCount(primary, secondary string) string { return counted(primary, secondary, "null") }
+
+// refused is the same snapshot once the backend has turned a request
+// down: rate_limit_reached_type is set.
+func refused(primary, secondary string) string {
+	return counted(primary, secondary, `"rate_limit_reached"`)
+}
+
+func counted(primary, secondary, reached string) string {
+	return fmt.Sprintf(`{"timestamp":"`+time.Now().Format(time.RFC3339)+`","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":null,"limit_name":null,"primary":%s,"secondary":%s,"credits":null,"individual_limit":null,"spend_control_reached":null,"plan_type":"plus","rate_limit_reached_type":%s}}}`, primary, secondary, reached)
 }
 
 func win(used float64, mins int64, resetsAt int64) string {
 	return fmt.Sprintf(`{"used_percent":%v,"window_minutes":%d,"resets_at":%d}`, used, mins, resetsAt)
 }
 
-func TestFullWindowIsALimit(t *testing.T) {
+func TestAFullWindowAloneDoesNotSwitch(t *testing.T) {
+	// codex writes a usage snapshot after every response. Acting on a
+	// full window would stop codex mid-turn, and on some plans a full
+	// window still works and bills credits. aswap waits for the
+	// backend to actually refuse a request.
 	reset := time.Now().Add(2 * time.Hour).Unix()
 	h, ok := parseLine([]byte(tokenCount(win(100, 300, reset), "null")))
+	if !ok {
+		t.Fatal("the snapshot should still be read")
+	}
+	if h.limit {
+		t.Error("a full window on its own must not trigger a switch")
+	}
+	if !h.snapshot || h.resetsAt.Unix() != reset {
+		t.Errorf("it should still date the reset, got %+v", h)
+	}
+}
+
+func TestARefusedRequestIsALimit(t *testing.T) {
+	reset := time.Now().Add(2 * time.Hour).Unix()
+	h, ok := parseLine([]byte(refused(win(100, 300, reset), "null")))
 	if !ok || !h.limit {
-		t.Fatalf("a window at 100%% should be a limit, got %+v", h)
+		t.Fatalf("a refused request should be a limit, got %+v", h)
 	}
 	if h.kind != "five_hour" {
 		t.Errorf("kind = %q, want five_hour", h.kind)
@@ -49,7 +76,7 @@ func TestPartlyUsedWindowIsOnlyASnapshot(t *testing.T) {
 func TestTheWindowThatResetsLastWins(t *testing.T) {
 	soon := time.Now().Add(time.Hour).Unix()
 	late := time.Now().Add(72 * time.Hour).Unix()
-	h, ok := parseLine([]byte(tokenCount(win(100, 300, soon), win(100, 10080, late))))
+	h, ok := parseLine([]byte(refused(win(100, 300, soon), win(100, 10080, late))))
 	if !ok || !h.limit {
 		t.Fatal("want a limit")
 	}

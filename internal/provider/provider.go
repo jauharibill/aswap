@@ -44,8 +44,14 @@ type Auth struct {
 type Launch struct {
 	Args      []string // the tool's argv
 	SessionID string   // known up front, or "" when the watcher must find it
-	Watch     bool     // false: this run cannot be watched for limits
-	Note      string   // shown to the user, e.g. why it cannot be watched
+	// Watch: follow this run and record the limits it hits, so the
+	// account is known to be spent even when nothing can be switched.
+	Watch bool
+	// Switch: this run may be moved to another account. A one-shot run
+	// (claude -p) is watched but not switched: it has already printed
+	// its answer by the time the limit appears.
+	Switch bool
+	Note   string // shown to the user, e.g. why it cannot be switched
 }
 
 // Provider drives one coding agent.

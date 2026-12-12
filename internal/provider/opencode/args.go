@@ -121,12 +121,16 @@ func (p Parsed) ResumeArgs(sessionID, prompt string) []string {
 	}
 	out = append(out, p.Keep...)
 	out = append(out, "--session", sessionID)
-	if prompt != "" {
+	switch {
+	case prompt != "" && p.Run:
+		// `opencode run` takes its message as a positional argument.
+		out = append(out, prompt)
+	case prompt != "":
 		out = append(out, "--prompt", prompt)
-	} else if p.Run {
+	case p.Run:
 		// `opencode run` with no message would exit at once; keep the
-		// session open by sending a short nudge instead.
-		out = append(out, "--prompt", "continue")
+		// session going with a short nudge instead.
+		out = append(out, "continue")
 	}
 	return out
 }

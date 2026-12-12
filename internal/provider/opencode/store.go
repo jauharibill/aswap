@@ -161,18 +161,16 @@ func msTime(v any) time.Time {
 }
 
 // IsLimit reports whether an error means this account is out of usage
-// for now. OpenCode marks provider quota errors with their own type;
-// an expired login (provider.auth) or a bad request is not a limit.
+// for now.
+//
+// Only OpenCode's own quota type counts, plus 402 Payment Required,
+// which is how a depleted plan is reported. A bare 429 does not: a
+// provider may answer that to a burst of requests and serve the next
+// one, and switching here changes the account every OpenCode run on
+// this machine uses. An expired login (provider.auth), an abort or a
+// bad request is not a limit either.
 func (e sessionError) IsLimit() bool {
-	if e.Type == "provider.quota" || e.Status == 429 {
-		return true
-	}
-	// Some providers answer a depleted plan with 402 Payment Required.
-	if e.Status == 402 {
-		return true
-	}
-	low := strings.ToLower(e.Message)
-	return strings.Contains(low, "usage limit") || strings.Contains(low, "rate limit exceeded")
+	return e.Type == "provider.quota" || e.Status == 402
 }
 
 // resetsAtRe finds a reset time in a provider's error body: a unix

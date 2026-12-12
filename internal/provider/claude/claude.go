@@ -40,18 +40,21 @@ func (Provider) Prepare(_ *config.Config, p config.Profile) error {
 // conversation, so only that transcript is watched.
 func (Provider) Start(_ *config.Config, p config.Profile, args []string, cwd string) (provider.Launch, error) {
 	parsed := claudeargs.Parse(args)
-	l := provider.Launch{Args: args, Watch: true}
-	if parsed.Print || parsed.Worktree {
-		l.Watch = false
-		if parsed.Worktree {
-			l.Note = "--worktree: Claude Code runs in another folder, so aswap cannot watch for limits in this run"
-		}
+	l := provider.Launch{Args: args, Watch: true, Switch: true}
+	if parsed.Worktree {
+		l.Watch, l.Switch = false, false
+		l.Note = "--worktree: Claude Code runs in another folder, so aswap cannot watch for limits in this run"
 		return l, nil
 	}
 	id, args := pickSession(parsed, args, slugDir(p, cwd))
 	l.Args, l.SessionID = args, id
+	if parsed.Print {
+		// A one-shot run still records the limit it hits, so the next
+		// run starts on another account; there is nothing to continue.
+		l.Switch = false
+	}
 	if id == "" {
-		l.Watch = false
+		l.Watch, l.Switch = false, false
 		l.Note = "cannot tell which session this run uses (resume picker, --fork-session, or a name instead of an id); usage limits are not watched in this run"
 	}
 	return l, nil

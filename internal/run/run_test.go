@@ -288,7 +288,7 @@ wait $sleeper
 
 	done := make(chan int, 1)
 	go func() {
-		code, err := run.Run(cfg, run.Options{Kind: config.Opencode}, nil)
+		code, err := run.Run(cfg, run.Options{Kind: config.Opencode}, []string{"run", "--model", "anthropic/sonnet", "do the thing"})
 		if err != nil {
 			t.Error(err)
 		}
@@ -314,11 +314,15 @@ wait $sleeper
 		t.Errorf("want the active account to move from Work to Spare, got %q", switched)
 	}
 	last := lines[len(lines)-1]
-	if !strings.Contains(last, "--session ses_new") {
-		t.Errorf("the switch should resume the same session: %s", last)
+	// The resumed run must still be `opencode run …`: aswap builds it
+	// from what the user typed, not from the arguments it added.
+	wantLast := "ARGS:run --standalone --model anthropic/sonnet --session ses_new continue"
+	if last != wantLast {
+		t.Errorf("resumed run\n got: %s\nwant: %s", last, wantLast)
 	}
-	if !strings.Contains(last, "--standalone") {
-		t.Errorf("aswap should keep the run off the shared background server: %s", last)
+	first := lines[0]
+	if !strings.HasPrefix(first, "ARGS:auth switch") && !strings.Contains(first, "--standalone") {
+		t.Errorf("the first run should be standalone too: %s", first)
 	}
 }
 

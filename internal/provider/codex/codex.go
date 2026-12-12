@@ -60,16 +60,31 @@ func (Provider) Prepare(_ *config.Config, p config.Profile) error {
 // user resumes a known id the watcher finds the thread this run created.
 func (Provider) Start(_ *config.Config, p config.Profile, args []string, cwd string) (provider.Launch, error) {
 	parsed := Parse(args)
-	l := provider.Launch{Args: args, Watch: true}
+	l := provider.Launch{Args: args, Watch: true, Switch: true}
 	if parsed.Worktree {
-		l.Watch = false
+		l.Watch, l.Switch = false, false
 		l.Note = "--worktree: codex runs in another folder, so aswap cannot watch for limits in this run"
 		return l, nil
 	}
-	if parsed.Resume && parsed.ResumeID != "" {
+	switch {
+	case parsed.ResumeID != "":
 		l.SessionID = parsed.ResumeID
+	case parsed.Resume && parsed.ResumeLast:
+		// `codex resume --last` continues the newest thread of this
+		// folder; resolve it now so the run can be watched.
+		if id := newestThread(filepath.Join(p.ConfigDir(), "sessions"), cwd); id != "" {
+			l.SessionID = id
+		} else {
+			l.Note = "could not tell which thread `resume --last` will continue; usage limits are not watched in this run"
+			l.Watch, l.Switch = false, false
+		}
+	case parsed.Resume || parsed.Fork:
+		// The picker, or a fork whose new id codex chooses: aswap
+		// cannot know which thread this run writes.
+		l.Note = "a resume picker or fork chooses the thread itself; usage limits are not watched in this run"
+		l.Watch, l.Switch = false, false
 	}
-	// Everything else is discovered while the run is going: see watcher.
+	// A fresh run is discovered while it goes: see watcher.
 	return l, nil
 }
 
@@ -242,6 +257,24 @@ func rolloutFiles(root string) []string {
 		return nil
 	})
 	return out
+}
+
+// newestThread is the thread most recently started in cwd: what
+// `codex resume --last` picks up.
+func newestThread(root, cwd string) string {
+	var best sessionMeta
+	var bestAt time.Time
+	for _, path := range rolloutFiles(root) {
+		m, ok := metaOf(path)
+		if !ok || !sameDir(m.CWD, cwd) {
+			continue
+		}
+		at := parseTime(m.Timestamp)
+		if best.ID == "" || at.After(bestAt) {
+			best, bestAt = m, at
+		}
+	}
+	return best.ID
 }
 
 // metaOf reads a rollout file's first record.

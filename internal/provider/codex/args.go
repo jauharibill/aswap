@@ -60,6 +60,7 @@ type Parsed struct {
 	ResumeLast bool     // `codex resume --last`
 	Fork       bool     // `codex fork …`: a new thread id aswap cannot predict
 	Keep       []string // options to carry into the resumed run
+	Images     []string // -i/--image: they went with the first prompt
 	Prompt     []string // positional arguments (the first message)
 }
 
@@ -111,8 +112,11 @@ func Parse(args []string) Parsed {
 			continue // --last is replaced by the id on a switch
 		case "--all":
 			if p.Resume || p.Fork {
-				continue
+				continue // only meaningful for the picker
 			}
+		case "-i", "--image":
+			p.Images = append(p.Images, group...)
+			continue // the images went with the first prompt
 		}
 		p.Keep = append(p.Keep, group...)
 	}

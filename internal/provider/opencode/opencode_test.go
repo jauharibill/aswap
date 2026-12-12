@@ -26,9 +26,10 @@ func TestResumeArgsNamesTheSession(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	// `opencode run` with no message would exit at once.
+	// `opencode run` with no message would exit at once; its message
+	// is a positional argument, not a flag.
 	got = Parse([]string{"run", "do the thing"}).ResumeArgs("ses_x", "")
-	want = []string{"run", "--session", "ses_x", "--prompt", "continue"}
+	want = []string{"run", "--session", "ses_x", "continue"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -41,13 +42,45 @@ func TestStartAddsStandalone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.Args) == 0 || l.Args[0] != "--standalone" {
-		t.Fatalf("want --standalone first, got %q", l.Args)
+	// The flag goes after the subcommand: opencode's first positional
+	// is the directory to work in.
+	want := []string{"run", "--standalone", "hi"}
+	if !reflect.DeepEqual(l.Args, want) {
+		t.Fatalf("got %q, want %q", l.Args, want)
+	}
+	l, _ = Provider{}.Start(&config.Config{}, config.Profile{Provider: config.Opencode}, nil, t.TempDir())
+	if len(l.Args) != 1 || l.Args[0] != "--standalone" {
+		t.Fatalf("an interactive run should just get --standalone, got %q", l.Args)
 	}
 	cfg := &config.Config{OpencodeSharedServer: true}
 	l, _ = Provider{}.Start(cfg, config.Profile{Provider: config.Opencode}, []string{"run", "hi"}, t.TempDir())
-	if len(l.Args) > 0 && l.Args[0] == "--standalone" {
-		t.Error("opencode_shared_server should leave the command alone")
+	if !reflect.DeepEqual(l.Args, []string{"run", "hi"}) {
+		t.Errorf("opencode_shared_server should leave the command alone, got %q", l.Args)
+	}
+}
+
+// TestResumeFromTheArgumentsTheUserTyped guards the path that broke
+// once: aswap resumes from the user's own command line, not from the
+// one it launched, so the added --standalone does not hide the "run"
+// subcommand from the parser.
+func TestResumeFromTheArgumentsTheUserTyped(t *testing.T) {
+	userArgs := []string{"run", "--model", "m", "write the tests"}
+	l, err := Provider{}.Start(&config.Config{}, config.Profile{Provider: config.Opencode}, userArgs, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Args[0] != "run" {
+		t.Fatalf("launch args = %q", l.Args)
+	}
+	got := Provider{}.Resume(userArgs, "ses_x", "")
+	want := []string{"run", "--standalone", "--model", "m", "--session", "ses_x", "continue"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// With a resume_prompt the nudge is replaced by the user's message.
+	got = Provider{}.Resume(userArgs, "ses_x", "carry on")
+	if got[len(got)-1] != "carry on" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -66,6 +99,10 @@ func TestQuotaErrorsAreLimitsAndOthersAreNot(t *testing.T) {
 		{Type: "provider.auth", Message: "Request failed: 401", Status: 401},
 		{Type: "provider.error", Message: "Your authentication token has been invalidated.", Status: 401},
 		{Type: "provider.invalid-request", Message: "Model exo-free has been deprecated.", Status: 410},
+		// A bare 429 from a provider is often a burst limit that clears
+		// in seconds; switching the machine-wide account for it would
+		// be too eager.
+		{Type: "provider.error", Message: "Too Many Requests", Status: 429},
 	}
 	for _, e := range others {
 		if e.IsLimit() {

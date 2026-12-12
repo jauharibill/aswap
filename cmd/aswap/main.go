@@ -195,7 +195,8 @@ to only record limits and switch by hand.
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 const addUsage = `usage: aswap add <name> [--provider claude|codex|opencode] [--no-login]
-                  [--integration <id> --credential <label>]   (OpenCode)`
+                  [--dir <path>]                             (an existing config dir)
+                  [--integration <id> --credential <label>]  (OpenCode)`
 
 func cmdAdd(cfg *config.Config, args []string) error {
 	if len(args) < 1 {
@@ -204,7 +205,7 @@ func cmdAdd(cfg *config.Config, args []string) error {
 	name := args[0]
 	kind := config.Claude
 	noLogin := false
-	integration, credential := "", ""
+	integration, credential, dir := "", "", ""
 	for i := 1; i < len(args); i++ {
 		next := func() (string, error) {
 			if i+1 >= len(args) {
@@ -223,6 +224,8 @@ func cmdAdd(cfg *config.Config, args []string) error {
 			integration, err = next()
 		case "--credential":
 			credential, err = next()
+		case "--dir":
+			dir, err = next()
 		default:
 			return fmt.Errorf("unknown option %q\n%s", args[i], addUsage)
 		}
@@ -242,6 +245,18 @@ func cmdAdd(cfg *config.Config, args []string) error {
 	}
 	p := config.Profile{Name: name, Provider: kind, Dir: pr.NewProfileDir(name),
 		Integration: integration, Credential: credential}
+	if dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		p.Dir = abs
+		// A directory that is already signed in needs no login.
+		if _, err := os.Stat(abs); err == nil {
+			noLogin = true
+			fmt.Printf("Using the existing %s directory %s.\n", kind, abs)
+		}
+	}
 	if kind == config.Opencode {
 		if integration == "" || credential == "" {
 			return errors.New("an OpenCode profile needs --integration and --credential: see `opencode auth list` for the names")

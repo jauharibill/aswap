@@ -76,7 +76,11 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 	if launch.Note != "" {
 		note("%s", launch.Note)
 	}
-	canSwitch := cfg.AutoSwitch && launch.Watch
+	canSwitch := cfg.AutoSwitch && launch.Watch && launch.Switch
+	// userArgs is what the user typed: a resume is built from that, not
+	// from the arguments aswap added for this run (--session-id,
+	// --standalone and the like).
+	userArgs := args
 	args, sessionID := launch.Args, launch.SessionID
 
 	tty := saveTTY()
@@ -89,7 +93,10 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 		used[cur.Name] = true
 		_, _ = config.UpdateState(func(s *config.State) { s.LastUse[cur.StateKey()] = time.Now() })
 
-		w := pr.Watch(cfg, cur, cwd, sessionID, time.Now().Add(-time.Second))
+		var w provider.Watcher = noWatch{}
+		if launch.Watch {
+			w = pr.Watch(cfg, cur, cwd, sessionID, time.Now().Add(-time.Second))
+		}
 
 		cmd := exec.Command(bin, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -112,9 +119,14 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 			note("could not prepare profile %s: %v", cur.Label(), err)
 		}
 		sessionID = lim.SessionID
-		args = pr.Resume(launch.Args, sessionID, cfg.ResumePrompt)
+		args = pr.Resume(userArgs, sessionID, cfg.ResumePrompt)
 	}
 }
+
+// noWatch is used for a run whose limits cannot be followed.
+type noWatch struct{}
+
+func (noWatch) Poll() []provider.Limit { return nil }
 
 // waitChild waits for the tool to exit or for a usage limit. It returns
 // the profile to continue on when it stopped the tool for a switch.

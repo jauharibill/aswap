@@ -97,7 +97,7 @@ func TestWatcherFindsTheThreadThisRunStarted(t *testing.T) {
 	// it holds a limit record.
 	full := win(100, 300, time.Now().Add(3*time.Hour).Unix())
 	writeRollout(t, root, "00000000-0000-4000-8000-000000000000", cwd,
-		start.Add(-2*time.Hour), tokenCount(full, "null"))
+		start.Add(-2*time.Hour), refused(full, "null"))
 
 	cfg := &config.Config{}
 	p := config.Profile{Name: "a", Provider: config.Codex, Dir: home}
@@ -108,7 +108,7 @@ func TestWatcherFindsTheThreadThisRunStarted(t *testing.T) {
 
 	// Now this run's thread appears and hits the limit.
 	id := "11111111-2222-3333-4444-555555555555"
-	writeRollout(t, root, id, cwd, start, tokenCount(full, "null"))
+	writeRollout(t, root, id, cwd, start, refused(full, "null"))
 	got := w.Poll()
 	if len(got) != 1 {
 		t.Fatalf("want one limit, got %+v", got)
@@ -130,7 +130,7 @@ func TestWatcherIgnoresAnotherFolder(t *testing.T) {
 	root := filepath.Join(home, "sessions")
 	start := time.Now()
 	writeRollout(t, root, "22222222-2222-4222-8222-222222222222", other, start,
-		tokenCount(win(100, 300, time.Now().Add(time.Hour).Unix()), "null"))
+		refused(win(100, 300, time.Now().Add(time.Hour).Unix()), "null"))
 
 	w := Provider{}.Watch(&config.Config{}, config.Profile{Provider: config.Codex, Dir: home},
 		cwd, "", start.Add(-time.Second))
