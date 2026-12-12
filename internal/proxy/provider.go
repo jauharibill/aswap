@@ -1,0 +1,335 @@
+// Package proxy is the local HTTP proxy behind `aswap serve`. It speaks
+// both the OpenAI and the Anthropic wire formats, routes a model name to
+// one configured upstream, and rotates API keys when an upstream says
+// the current one is rate limited.
+//
+// It never forwards the client's own credentials upstream: a request
+// arriving with an Authorization or x-api-key header is authenticated
+// against aswap's configuration, not against the provider. That keeps a
+// subscription login from being turned into a shared API endpoint.
+package proxy
+
+import (
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/jauharibill/aswap/internal/config"
+)
+
+// DefaultProviders are the upstreams `aswap serve` knows without any
+// config. Each one is used only when its API key variable is set.
+func DefaultProviders() []config.Provider {
+	return []config.Provider{
+		{
+			Name:         "anthropic",
+			Type:         config.APIAnthropic,
+			BaseURL:      "https://api.anthropic.com",
+			APIKeyEnv:    "ANTHROPIC_API_KEY",
+			Models:       []string{"claude-*"},
+			DefaultModel: "claude-opus-5-5",
+		},
+		{
+			Name:         "openai",
+			Type:         config.APIOpenAI,
+			BaseURL:      "https://api.openai.com/v1",
+			APIKeyEnv:    "OPENAI_API_KEY",
+			Models:       []string{"gpt-*", "o1*", "o3*", "o4*", "chatgpt-*"},
+			DefaultModel: "gpt-6.3-sol",
+		},
+		{
+			Name:         "qwen",
+			Type:         config.APIOpenAI,
+			BaseURL:      "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+			APIKeyEnv:    "DASHSCOPE_API_KEY",
+			Models:       []string{"qwen*"},
+			DefaultModel: "qwen3-coder-plus",
+		},
+		{
+			Name:         "deepseek",
+			Type:         config.APIOpenAI,
+			BaseURL:      "https://api.deepseek.com/v1",
+			APIKeyEnv:    "DEEPSEEK_API_KEY",
+			Models:       []string{"deepseek-*"},
+			DefaultModel: "deepseek-chat",
+		},
+	}
+}
+
+// MergeProviders applies config entries over the built-in list. An entry
+// with a built-in name replaces it (empty fields keep the built-in
+// value); other entries are appended in config order.
+func MergeProviders(custom []config.Provider) []config.Provider {
+	out := DefaultProviders()
+	index := make(map[string]int, len(out))
+	for i, p := range out {
+		index[p.Name] = i
+	}
+	for _, c := range custom {
+		if c.Name == "" {
+			continue
+		}
+		c.Type = strings.ToLower(c.Type)
+		if c.Type == "" {
+			if base, ok := builtinByName(c.Name); ok {
+				c.Type = base.Type
+			} else {
+				c.Type = config.APIOpenAI
+			}
+		}
+		if i, ok := index[c.Name]; ok {
+			base := out[i]
+			if c.BaseURL == "" {
+				c.BaseURL = base.BaseURL
+			}
+			if c.APIKeyEnv == "" && len(c.APIKeyEnvs) == 0 && c.APIKey == "" {
+				c.APIKeyEnv = base.APIKeyEnv
+				c.APIKeyEnvs = base.APIKeyEnvs
+			}
+			if len(c.Models) == 0 {
+				c.Models = base.Models
+			}
+			if c.DefaultModel == "" {
+				c.DefaultModel = base.DefaultModel
+			}
+			out[i] = c
+			continue
+		}
+		index[c.Name] = len(out)
+		out = append(out, c)
+	}
+	return out
+}
+
+func builtinByName(name string) (config.Provider, bool) {
+	for _, p := range DefaultProviders() {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return config.Provider{}, false
+}
+
+// Resolver routes a model name to a provider.
+type Resolver struct {
+	providers []config.Provider
+	aliases   map[string][]string
+}
+
+// Target is one resolved upstream: a provider and the model name that
+// provider understands. Target is the string the alias listed.
+type Target struct {
+	Provider config.Provider
+	Model    string
+	Target   string
+}
+
+// NewResolver merges config providers with the defaults.
+func NewResolver(custom []config.Provider) *Resolver {
+	return &Resolver{providers: MergeProviders(custom)}
+}
+
+// DefaultAlias is the model name that rotates across every provider
+// that has a key, using each provider's DefaultModel.
+const DefaultAlias = "round-robin"
+
+// SetAliases installs the model aliases from config.
+func (r *Resolver) SetAliases(m map[string][]string) {
+	r.aliases = m
+}
+
+// aliasList returns the targets of an alias. When the config does not
+// define "round-robin", an implicit one is built from the providers that
+// have a key, so the proxy works without any alias configuration.
+func (r *Resolver) aliasList(name string) ([]string, bool) {
+	if list, ok := r.aliases[name]; ok {
+		return list, true
+	}
+	if name == DefaultAlias || name == "auto" || name == "default" {
+		if list := r.defaultRoundRobin(); len(list) > 0 {
+			return list, true
+		}
+	}
+	return nil, false
+}
+
+// defaultRoundRobin is the implicit round-robin target list: one model
+// per provider that currently has a key.
+func (r *Resolver) defaultRoundRobin() []string {
+	var out []string
+	for _, p := range r.providers {
+		if len(p.Keys()) == 0 {
+			continue
+		}
+		model := p.DefaultModel
+		if model == "" {
+			for _, m := range p.Models {
+				if !strings.ContainsAny(m, "*?[") {
+					model = m
+					break
+				}
+			}
+		}
+		if model == "" {
+			continue
+		}
+		if strings.Contains(model, "/") {
+			out = append(out, model)
+		} else {
+			out = append(out, p.Name+"/"+model)
+		}
+	}
+	return out
+}
+
+// Aliases returns alias names in sorted order, including the implicit
+// round-robin alias when it has targets.
+func (r *Resolver) Aliases() []string {
+	out := make([]string, 0, len(r.aliases)+1)
+	for name := range r.aliases {
+		out = append(out, name)
+	}
+	if _, ok := r.aliases[DefaultAlias]; !ok && len(r.defaultRoundRobin()) > 0 {
+		out = append(out, DefaultAlias)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AliasTargets returns the target list of an alias, including the
+// implicit round-robin one.
+func (r *Resolver) AliasTargets(name string) ([]string, bool) {
+	return r.aliasList(name)
+}
+
+// ResolveAlias expands an alias into resolved targets, skipping targets
+// that name an unknown provider or another alias.
+func (r *Resolver) ResolveAlias(name string) ([]Target, error) {
+	list, ok := r.aliasList(name)
+	if !ok {
+		return nil, &ErrUnknownModel{Model: name, Known: r.Names()}
+	}
+	var out []Target
+	var problems []string
+	for _, target := range list {
+		if _, nested := r.aliasList(target); nested {
+			problems = append(problems, target+": alias cannot point at another alias")
+			continue
+		}
+		p, model, err := r.Resolve(target)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		out = append(out, Target{Provider: p, Model: model, Target: target})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("alias %q has no usable target: %s", name, strings.Join(problems, "; "))
+	}
+	return out, nil
+}
+
+// Providers returns the configured providers in routing order.
+func (r *Resolver) Providers() []config.Provider { return r.providers }
+
+// ErrUnknownModel names a model that matches no provider.
+type ErrUnknownModel struct {
+	Model string
+	Known []string
+}
+
+func (e *ErrUnknownModel) Error() string {
+	if len(e.Known) == 0 {
+		return fmt.Sprintf("no provider is configured for model %q: add one under \"providers\" in aswap's config.json", e.Model)
+	}
+	return fmt.Sprintf("no provider is configured for model %q (providers: %s); use \"provider/model\" or add it under \"providers\"",
+		e.Model, strings.Join(e.Known, ", "))
+}
+
+// Resolve returns the provider for model and the upstream model name.
+//
+// Order: an explicit "provider/model" prefix, then the provider's model
+// globs, then a name heuristic, then the only provider that has a key.
+func (r *Resolver) Resolve(model string) (config.Provider, string, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return config.Provider{}, "", &ErrUnknownModel{Model: model}
+	}
+	if name, rest, ok := strings.Cut(model, "/"); ok && rest != "" {
+		for _, p := range r.providers {
+			if p.Name == name {
+				return p, rest, nil
+			}
+		}
+	}
+	for _, p := range r.providers {
+		for _, pattern := range p.Models {
+			if ok, _ := path.Match(pattern, model); ok {
+				return p, model, nil
+			}
+		}
+	}
+	for _, p := range r.providers {
+		if p.Name != "" && strings.HasPrefix(strings.ToLower(model), strings.ToLower(p.Name)) {
+			return p, model, nil
+		}
+	}
+	// One provider with a usable key: send everything there.
+	var usable []config.Provider
+	for _, p := range r.providers {
+		if len(p.Keys()) > 0 {
+			usable = append(usable, p)
+		}
+	}
+	if len(usable) == 1 {
+		return usable[0], model, nil
+	}
+	return config.Provider{}, "", &ErrUnknownModel{Model: model, Known: r.Names()}
+}
+
+// Names lists provider names for error messages.
+func (r *Resolver) Names() []string {
+	out := make([]string, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+// Models lists model ids for GET /v1/models: literal glob patterns and a
+// few well-known names, qualified by provider.
+func (r *Resolver) Models() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	wellKnown := map[string][]string{
+		"anthropic": {"claude-opus-5-5", "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"},
+		"openai":    {"gpt-6.3-sol", "gpt-5", "gpt-5-mini", "gpt-4.1", "o3", "o4-mini"},
+		"qwen":      {"qwen3-coder-plus", "qwen3-max", "qwen-plus"},
+		"deepseek":  {"deepseek-chat", "deepseek-reasoner"},
+	}
+	for _, p := range r.providers {
+		names := wellKnown[p.Name]
+		var literals []string
+		for _, m := range p.Models {
+			if !strings.ContainsAny(m, "*?[") {
+				literals = append(literals, m)
+			}
+		}
+		sort.Strings(literals)
+		names = append(names, literals...)
+		for _, m := range names {
+			add(p.Name + "/" + m)
+		}
+	}
+	for _, name := range r.Aliases() {
+		add(name)
+	}
+	return out
+}

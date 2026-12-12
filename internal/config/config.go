@@ -91,6 +91,49 @@ type Config struct {
 	// ResumePrompt, if set, is sent as the first message after a switch
 	// (for example "continue"). Empty: you type the next message yourself.
 	ResumePrompt string `json:"resume_prompt,omitempty"`
+	// Providers configures the local model proxy (`aswap serve`). Entries
+	// here are merged over the built-in providers by name.
+	Providers []Provider `json:"providers,omitempty"`
+	// ProxyAddr is the default listen address for `aswap serve`.
+	ProxyAddr string `json:"proxy_addr,omitempty"`
+	// ProxyAliases maps a model name clients can ask for to an ordered
+	// list of targets ("provider/model" or a bare model). Each request
+	// goes to the next target; a failed target falls through to the
+	// next one.
+	ProxyAliases map[string][]string `json:"proxy_aliases,omitempty"`
+}
+
+// Provider API dialects. An OpenAI-dialect upstream speaks
+// /v1/chat/completions; an Anthropic-dialect one speaks /v1/messages.
+const (
+	APIOpenAI    = "openai"
+	APIAnthropic = "anthropic"
+)
+
+// Provider is one upstream API `aswap serve` can call.
+//
+// Type is the wire dialect: "openai" or "anthropic". BaseURL is the API
+// root without a trailing slash (for example
+// https://api.deepseek.com/v1). APIKeyEnv names an environment variable;
+// APIKeyEnvs lists several, tried in order when one is rate limited, so
+// the proxy can rotate accounts the way aswap rotates CLI logins.
+//
+// Models are glob patterns (path.Match) used to route a bare model name
+// to this provider. A request may also name the provider explicitly as
+// "provider/model".
+type Provider struct {
+	Name       string            `json:"name"`
+	Type       string            `json:"type"`
+	BaseURL    string            `json:"base_url"`
+	APIKeyEnv  string            `json:"api_key_env,omitempty"`
+	APIKeyEnvs []string          `json:"api_key_envs,omitempty"`
+	APIKey     string            `json:"api_key,omitempty"`
+	Models     []string          `json:"models,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	// DefaultModel is the model the implicit "round-robin" alias uses
+	// for this provider. Empty falls back to the provider's first
+	// literal model pattern.
+	DefaultModel string `json:"default_model,omitempty"`
 }
 
 // Home is aswap's own directory: $ASWAP_HOME or ~/.aswap.
@@ -230,6 +273,9 @@ func Load() (*Config, error) {
 }
 
 func (c *Config) fillDefaults() {
+	if c.ProxyAddr == "" {
+		c.ProxyAddr = "127.0.0.1:8787"
+	}
 	if c.ClaudeBin == "" {
 		c.ClaudeBin = "claude"
 	}
@@ -384,4 +430,23 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// OpencodeConfigDir is where OpenCode keeps opencode.json.
+func OpencodeConfigDir() string {
+	if d := os.Getenv("ASWAP_OPENCODE_CONFIG_DIR"); d != "" {
+		return d
+	}
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return filepath.Join(d, "opencode")
+	}
+	return filepath.Join(userHome(), ".config", "opencode")
+}
+
+// PiConfigDir is where pi keeps models.json and settings.json.
+func PiConfigDir() string {
+	if d := os.Getenv("ASWAP_PI_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(userHome(), ".pi", "agent")
 }

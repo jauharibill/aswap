@@ -1,0 +1,619 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jauharibill/aswap/internal/config"
+)
+
+// Server is the local proxy HTTP server.
+type Server struct {
+	Resolver *Resolver
+	Client   *http.Client
+	// Token, when set, must be presented by clients as a bearer token or
+	// x-api-key. Upstream credentials are never taken from the client.
+	Token string
+	// Verbose logs every proxied request.
+	Verbose bool
+	Logf    func(format string, args ...any)
+
+	counters      map[string]*atomic.Uint64
+	aliasCounters sync.Map // alias name -> *atomic.Uint64
+}
+
+// NewServer builds a server for the given provider configuration.
+func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	s := &Server{
+		Resolver: NewResolver(custom),
+		Client: &http.Client{
+			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
+				MaxIdleConns:        32,
+				IdleConnTimeout:     90 * time.Second,
+				TLSHandshakeTimeout: 15 * time.Second,
+			},
+		},
+		Logf:     logf,
+		counters: map[string]*atomic.Uint64{},
+	}
+	for _, p := range s.Resolver.Providers() {
+		s.counters[p.Name] = &atomic.Uint64{}
+	}
+	return s
+}
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		s.handle(w, r, config.APIAnthropic, "/v1/messages")
+	})
+	mux.HandleFunc("POST /v1/messages/count_tokens", s.handleCountTokens)
+	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		s.handle(w, r, config.APIOpenAI, "/v1/chat/completions")
+	})
+	mux.HandleFunc("POST /v1/responses", func(w http.ResponseWriter, r *http.Request) {
+		s.handle(w, r, config.APIOpenAI, "/v1/responses")
+	})
+	return mux
+}
+
+// Serve listens on addr until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	if s.Token == "" {
+		return true
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if got == "" {
+		got = r.Header.Get("x-api-key")
+	}
+	return got == s.Token
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	type model struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	out := struct {
+		Object string  `json:"object"`
+		Data   []model `json:"data"`
+	}{Object: "list"}
+	for _, id := range s.Resolver.Models() {
+		out.Data = append(out.Data, model{ID: id, Object: "model", Created: 0, OwnedBy: "aswap"})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// handleCountTokens answers Anthropic's count_tokens endpoint. Anthropic
+// upstreams answer it themselves; OpenAI-dialect ones get an estimate.
+func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	var head struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &head)
+	p, model, err := s.resolveFirst(head.Model)
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	req, err := ParseAnthropicRequest(body)
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	if p.Dialect() == config.APIAnthropic {
+		keys := p.Keys()
+		if len(keys) == 0 {
+			writeAnthropicError(w, http.StatusServiceUnavailable, "api_error", "provider "+p.Name+" has no API key")
+			return
+		}
+		body = rewriteModel(body, model)
+		resp, err := s.do(r.Context(), p, keys[0], p.Endpoint("/v1/messages/count_tokens"), body, false, r)
+		if err != nil {
+			writeAnthropicError(w, http.StatusBadGateway, "api_error", err.Error())
+			return
+		}
+		defer resp.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]int{"input_tokens": EstimateAnthropicTokens(req)})
+}
+
+// handle proxies one request. clientDialect is the format the caller
+// used; path is the upstream path when no translation is needed.
+func (s *Server) handle(w http.ResponseWriter, r *http.Request, clientDialect, path string) {
+	start := time.Now()
+	if !s.authorized(r) {
+		writeError(w, clientDialect, http.StatusUnauthorized, "authentication_error", "invalid aswap proxy token")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+	if err != nil {
+		writeError(w, clientDialect, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	var head struct {
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
+	}
+	if err := json.Unmarshal(body, &head); err != nil {
+		writeError(w, clientDialect, http.StatusBadRequest, "invalid_request_error", "body is not JSON: "+err.Error())
+		return
+	}
+	targets, alias, err := s.plan(head.Model)
+	if err != nil {
+		writeError(w, clientDialect, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+
+	var resp *http.Response
+	var p config.Provider
+	var lastErr error
+	for ti, t := range targets {
+		if path == "/v1/responses" && t.Provider.Dialect() != config.APIOpenAI {
+			lastErr = fmt.Errorf("/v1/responses needs an OpenAI-dialect provider (got %s)", t.Provider.Name)
+			continue
+		}
+		upstreamBody, terr := translateRequest(clientDialect, t.Provider, t.Model, body)
+		if terr != nil {
+			if alias == "" {
+				writeError(w, clientDialect, http.StatusBadRequest, "invalid_request_error", terr.Error())
+				return
+			}
+			lastErr = terr
+			continue
+		}
+		if len(t.Provider.Keys()) == 0 {
+			lastErr = fmt.Errorf("provider %s has no key: set %s", t.Provider.Name, keyHint(t.Provider))
+			continue
+		}
+		url := t.Provider.Endpoint(upstreamPathFor(clientDialect, t.Provider, path))
+		resp, err = s.attempt(r.Context(), t.Provider, url, upstreamBody, head.Stream, r)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 400 || !retryableStatus(resp.StatusCode) || ti == len(targets)-1 {
+			p = t.Provider
+			break
+		}
+		msg := upstreamMessage(resp.Body)
+		resp.Body.Close()
+		resp = nil
+		lastErr = fmt.Errorf("%s: %s", t.Target, msg)
+		if s.Verbose {
+			s.Logf("%s %s -> %s retryable, trying next target", r.Method, head.Model, t.Target)
+		}
+	}
+	if resp == nil {
+		if lastErr == nil {
+			lastErr = errors.New("no target could serve model " + head.Model)
+		}
+		writeError(w, clientDialect, http.StatusBadGateway, "api_error", lastErr.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	if s.Verbose {
+		s.Logf("%s %s (%s) -> %s %d in %s", r.Method, head.Model, head.Stream, p.Name, resp.StatusCode, time.Since(start).Round(time.Millisecond))
+	}
+
+	if resp.StatusCode >= 400 {
+		msg := upstreamMessage(resp.Body)
+		writeError(w, clientDialect, resp.StatusCode, "", msg)
+		return
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	streaming := head.Stream && strings.Contains(contentType, "text/event-stream")
+
+	if head.Stream && !streaming {
+		// The upstream ignored stream=true (or answered with JSON). Read
+		// the whole body and answer as a non-stream response.
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			writeError(w, clientDialect, http.StatusBadGateway, "api_error", err.Error())
+			return
+		}
+		if err := respondNonStream(w, clientDialect, p, head.Model, resp.StatusCode, data); err != nil {
+			writeError(w, clientDialect, http.StatusBadGateway, "api_error", err.Error())
+		}
+		return
+	}
+	if streaming {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		if clientDialect == config.APIAnthropic && p.Dialect() == config.APIOpenAI {
+			err = StreamOpenAIToAnthropic(resp.Body, w, head.Model)
+		} else if clientDialect == config.APIOpenAI && p.Dialect() == config.APIAnthropic {
+			err = StreamAnthropicToOpenAI(resp.Body, w, head.Model)
+		} else {
+			err = copyFlush(w, resp.Body)
+		}
+		if err != nil && s.Verbose {
+			s.Logf("stream from %s ended: %v", p.Name, err)
+		}
+		return
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		writeError(w, clientDialect, http.StatusBadGateway, "api_error", err.Error())
+		return
+	}
+	if err := respondNonStream(w, clientDialect, p, head.Model, resp.StatusCode, data); err != nil {
+		writeError(w, clientDialect, http.StatusBadGateway, "api_error", err.Error())
+	}
+}
+
+// plan expands a model name into the targets to try, in order. For an
+// alias the order rotates per request; a plain model has one target.
+func (s *Server) plan(name string) ([]Target, string, error) {
+	if name == "" {
+		name = DefaultAlias
+	}
+	if _, ok := s.Resolver.AliasTargets(name); ok {
+		targets, err := s.Resolver.ResolveAlias(name)
+		if err != nil {
+			return nil, name, err
+		}
+		start := int(s.aliasCounter(name).Add(1) - 1)
+		rotated := make([]Target, 0, len(targets))
+		for i := range targets {
+			rotated = append(rotated, targets[(start+i)%len(targets)])
+		}
+		return rotated, name, nil
+	}
+	p, model, err := s.Resolver.Resolve(name)
+	if err != nil {
+		return nil, "", err
+	}
+	return []Target{{Provider: p, Model: model, Target: name}}, "", nil
+}
+
+// resolveFirst resolves a name without advancing any rotation; the first
+// target of an alias wins.
+func (s *Server) resolveFirst(name string) (config.Provider, string, error) {
+	if name == "" {
+		name = DefaultAlias
+	}
+	if _, ok := s.Resolver.AliasTargets(name); ok {
+		targets, err := s.Resolver.ResolveAlias(name)
+		if err != nil {
+			return config.Provider{}, "", err
+		}
+		return targets[0].Provider, targets[0].Model, nil
+	}
+	return s.Resolver.Resolve(name)
+}
+
+func (s *Server) aliasCounter(name string) *atomic.Uint64 {
+	v, _ := s.aliasCounters.LoadOrStore(name, &atomic.Uint64{})
+	return v.(*atomic.Uint64)
+}
+
+// attempt sends the request to one provider, trying each of its keys.
+func (s *Server) attempt(ctx context.Context, p config.Provider, url string, body []byte, stream bool, orig *http.Request) (*http.Response, error) {
+	keys := p.Keys()
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("provider %s has no key", p.Name)
+	}
+	startAt := 0
+	if c := s.counters[p.Name]; c != nil {
+		startAt = int(c.Add(1) - 1)
+	}
+	var lastErr error
+	for i := 0; i < len(keys); i++ {
+		key := keys[(startAt+i)%len(keys)]
+		attemptStart := time.Now()
+		resp, err := s.do(ctx, p, key, url, body, stream, orig)
+		if err != nil {
+			lastErr = err
+			if s.Verbose {
+				s.Logf("%s -> %s error after %s: %v", p.Name, keyName(i), time.Since(attemptStart).Round(time.Millisecond), err)
+			}
+			continue
+		}
+		if !retryableStatus(resp.StatusCode) || i == len(keys)-1 {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if s.Verbose {
+			s.Logf("%s status %d on key %d/%d, trying next key", p.Name, resp.StatusCode, i+1, len(keys))
+		}
+	}
+	return nil, lastErr
+}
+
+// keyName numbers keys in logs without revealing them.
+func keyName(i int) string { return fmt.Sprintf("key #%d", i+1) }
+
+func upstreamPathFor(clientDialect string, p config.Provider, path string) string {
+	switch {
+	case clientDialect == config.APIAnthropic && p.Dialect() == config.APIAnthropic:
+		return "/v1/messages"
+	case clientDialect == config.APIAnthropic:
+		return "/v1/chat/completions"
+	case p.Dialect() == config.APIAnthropic:
+		return "/v1/messages"
+	default:
+		return path
+	}
+}
+
+// translateRequest rewrites the model, or converts between dialects.
+func translateRequest(clientDialect string, p config.Provider, model string, body []byte) ([]byte, error) {
+	same := (clientDialect == config.APIAnthropic) == (p.Dialect() == config.APIAnthropic)
+	if same {
+		out := rewriteModel(body, model)
+		return out, nil
+	}
+	if clientDialect == config.APIAnthropic {
+		req, err := ParseAnthropicRequest(body)
+		if err != nil {
+			return nil, err
+		}
+		conv, err := AnthropicToOpenAI(req, model)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(conv)
+	}
+	req, err := ParseOpenAIRequest(body)
+	if err != nil {
+		return nil, err
+	}
+	conv, err := OpenAIToAnthropic(req, model)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(conv)
+}
+
+// respondNonStream writes a complete upstream response in the client's
+// dialect.
+func respondNonStream(w http.ResponseWriter, clientDialect string, p config.Provider, clientModel string, status int, body []byte) error {
+	same := (clientDialect == config.APIAnthropic) == (p.Dialect() == config.APIAnthropic)
+	if same {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, err := w.Write(body)
+		return err
+	}
+	var out any
+	if clientDialect == config.APIAnthropic {
+		var resp OpenAIResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return err
+		}
+		converted := OpenAIToAnthropicResponse(&resp)
+		converted.Model = clientModel
+		out = converted
+	} else {
+		var resp AnthropicResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return err
+		}
+		converted := AnthropicToOpenAIResponse(&resp)
+		converted.Model = clientModel
+		out = converted
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	return json.NewEncoder(w).Encode(out)
+}
+
+// do sends one upstream request with aswap's own credentials.
+func (s *Server) do(ctx context.Context, p config.Provider, key, url string, body []byte, stream bool, orig *http.Request) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	if p.Dialect() == config.APIAnthropic {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", firstNonEmpty(orig.Header.Get("anthropic-version"), "2023-06-01"))
+		if beta := orig.Header.Get("anthropic-beta"); beta != "" {
+			req.Header.Set("anthropic-beta", beta)
+		}
+	} else {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	for k, v := range p.Headers {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("User-Agent", "aswap-proxy")
+	return s.Client.Do(req)
+}
+
+func retryableStatus(code int) bool {
+	switch code {
+	case 401, 403, 408, 409, 425, 429, 500, 502, 503, 504, 529:
+		return true
+	}
+	return false
+}
+
+// copyFlush streams a response as-is, flushing after every read so SSE
+// chunks arrive immediately.
+func copyFlush(w http.ResponseWriter, r io.Reader) error {
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// rewriteModel replaces only the top-level "model" field.
+func rewriteModel(body []byte, model string) []byte {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body
+	}
+	m["model"] = rawJSON(model)
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// upstreamMessage extracts a readable message from an error body.
+func upstreamMessage(r io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(r, 64<<10))
+	var openai OpenAIError
+	if json.Unmarshal(b, &openai) == nil && openai.Error.Message != "" {
+		return openai.Error.Message
+	}
+	var anth AnthropicError
+	if json.Unmarshal(b, &anth) == nil && anth.Error.Message != "" {
+		return anth.Error.Message
+	}
+	s := strings.TrimSpace(string(b))
+	if len(s) > 500 {
+		s = s[:500] + "…"
+	}
+	if s == "" {
+		s = "upstream request failed"
+	}
+	return s
+}
+
+// writeError writes an error in the caller's dialect.
+func writeError(w http.ResponseWriter, dialect string, status int, kind, message string) {
+	switch dialect {
+	case config.APIAnthropic:
+		writeAnthropicError(w, status, AnthropicErrorType(status, kind), message)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(OpenAIErrorBody(OpenAIErrorType(status, kind), message))
+	}
+}
+
+func writeAnthropicError(w http.ResponseWriter, status int, kind, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(AnthropicErrorBody(kind, message))
+}
+
+func keyHint(p config.Provider) string {
+	if len(p.APIKeyEnvs) > 0 {
+		return p.APIKeyEnvs[0]
+	}
+	if p.APIKeyEnv != "" {
+		return p.APIKeyEnv
+	}
+	return "an API key in config.json"
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// Summary describes the routes for the startup message.
+func (s *Server) Summary() string {
+	var b strings.Builder
+	for _, p := range s.Resolver.Providers() {
+		keys := len(p.Keys())
+		status := "no key"
+		if keys > 0 {
+			status = fmt.Sprintf("%d key(s)", keys)
+		}
+		fmt.Fprintf(&b, "  %-10s %-9s %-55s %s\n", p.Name, p.Dialect(), p.BaseURL, status)
+	}
+	if names := s.Resolver.Aliases(); len(names) > 0 {
+		b.WriteString("\nAliases (next target per request, falls through on failure):\n")
+		for _, name := range names {
+			targets, _ := s.Resolver.AliasTargets(name)
+			fmt.Fprintf(&b, "  %-12s -> %s\n", name, strings.Join(targets, ", "))
+		}
+	}
+	return b.String()
+}

@@ -6,19 +6,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/jauharibill/aswap/internal/agentset"
 	"github.com/jauharibill/aswap/internal/config"
 	"github.com/jauharibill/aswap/internal/profile"
 	"github.com/jauharibill/aswap/internal/provider"
+	"github.com/jauharibill/aswap/internal/proxy"
 	"github.com/jauharibill/aswap/internal/run"
 	"github.com/jauharibill/aswap/internal/update"
 
@@ -44,6 +49,11 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              on a usage limit, resume the session on the next one
   aswap codex    [--profile P] [codex args…]     the same for the Codex CLI
   aswap opencode [--profile P] [opencode args…]  the same for OpenCode
+  aswap serve [--addr 127.0.0.1:8787] [--verbose]
+                             local proxy for OpenAI- and Anthropic-style
+                             API clients, routed to your providers
+  aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME]
+                             point claude, codex, opencode or pi at the proxy
   aswap sync                 re-link shared files and copy settings into every profile
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
@@ -92,7 +102,11 @@ func dispatch(cmd string, args []string) (int, error) {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		return 1, err
+		if cmd == "serve" || cmd == "proxy" || cmd == "set" || cmd == "connect" {
+			cfg = &config.Config{}
+		} else {
+			return 1, err
+		}
 	}
 	switch cmd {
 	case "add":
@@ -116,6 +130,10 @@ func dispatch(cmd string, args []string) (int, error) {
 		return code, err
 	case "sync":
 		return 0, cmdSync(cfg)
+	case "serve", "proxy":
+		return cmdServe(cfg, args)
+	case "set", "connect":
+		return cmdSet(cfg, args)
 	case "reset":
 		return 0, cmdReset(cfg, args)
 	case "env":
@@ -194,6 +212,113 @@ func cmdUpdate(args []string) (int, error) {
 	return 0, nil
 }
 
+const serveUsage = `usage: aswap serve [--addr 127.0.0.1:8787] [--verbose] [--no-token]
+
+Serves the OpenAI (/v1/chat/completions) and Anthropic (/v1/messages)
+APIs locally and forwards each request to the provider that owns the
+model. Keys come from the environment or from "providers" in aswap's
+config.json; keys sent by the client are never forwarded upstream.
+
+A client token is generated at first run and kept in
+~/.aswap/proxy_token. Override it with ASWAP_PROXY_TOKEN, or disable the
+check with --no-token (only sensible on a machine only you use).
+
+Point an agent at this proxy without exporting anything:
+  aswap set claude | codex | opencode | pi
+
+The model name "round-robin" is built in: every new client request goes
+to the next provider that has a key, and a failing target falls through
+to the next one. A request without a model also uses "round-robin".
+Add your own lists with "proxy_aliases" in config.json.
+
+  Claude Code:   ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+                 ANTHROPIC_AUTH_TOKEN=<token>
+                 ANTHROPIC_MODEL=round-robin
+  OpenAI SDK:    OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+                 OPENAI_API_KEY=<token>
+  Codex CLI:     [model_providers.aswap] base_url=…/v1, env_key=ASWAP_PROXY_TOKEN`
+
+func cmdServe(cfg *config.Config, args []string) (int, error) {
+	addr := cfg.ProxyAddr
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	verbose := false
+	noToken := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--addr":
+			if i+1 >= len(args) {
+				return 2, errors.New("--addr needs host:port")
+			}
+			addr = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--addr="):
+			addr = strings.TrimPrefix(a, "--addr=")
+		case a == "--verbose", a == "-v":
+			verbose = true
+		case a == "--no-token":
+			noToken = true
+		case a == "--help", a == "-h":
+			fmt.Println(serveUsage)
+			return 0, nil
+		default:
+			return 2, fmt.Errorf("unknown option %q\n%s", a, serveUsage)
+		}
+	}
+	srv := proxy.NewServer(cfg.Providers, func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "aswap serve: "+format+"\n", a...)
+	})
+	srv.Verbose = verbose
+	srv.Resolver.SetAliases(cfg.ProxyAliases)
+
+	token := os.Getenv("ASWAP_PROXY_TOKEN")
+	tokenSource := "ASWAP_PROXY_TOKEN"
+	if token == "" && !noToken {
+		t, err := proxy.LoadOrCreateToken(config.Home())
+		if err != nil {
+			return 1, err
+		}
+		token = t
+		tokenSource = proxy.TokenPath(config.Home())
+	}
+	srv.Token = token
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	tokenLine := "disabled (--no-token): any client on this machine can use the proxy"
+	if token != "" {
+		tokenLine = token + "   (stored in " + tokenSource + ")"
+	}
+	fmt.Printf(`aswap proxy on http://%s
+client token: %s
+
+Claude Code (Anthropic API):
+  export ANTHROPIC_BASE_URL=http://%s
+  export ANTHROPIC_AUTH_TOKEN=%s
+  export ANTHROPIC_MODEL=round-robin        # or qwen/qwen3-max, claude-…
+
+OpenAI-compatible clients (SDK, OpenCode, Aider, Cline):
+  OPENAI_BASE_URL=http://%s/v1
+  OPENAI_API_KEY=%s
+
+Codex CLI (~/.codex/config.toml, Responses API only):
+  [model_providers.aswap]
+  name = "aswap"
+  base_url = "http://%s/v1"
+  env_key = "ASWAP_PROXY_TOKEN"
+  wire_api = "responses"
+
+Providers (name, dialect, base URL, keys):
+%s
+Only the configured API keys are used. Credentials sent by a client are
+never forwarded upstream, so a Claude/Codex subscription login is not
+exposed. Point an agent at it with: aswap set claude|codex|opencode|pi
+`, addr, tokenLine, addr, token, addr, token, addr, srv.Summary())
+	return 0, srv.Serve(ctx, addr)
+}
+
 func runFlags(args []string) (run.Options, []string, error) {
 	var o run.Options
 	for len(args) > 0 {
@@ -223,6 +348,7 @@ func cmdInit() error {
 		Profiles:   []config.Profile{{Name: "main"}},
 		AutoSwitch: true,
 		ClaudeBin:  "claude",
+		ProxyAddr:  "127.0.0.1:8787",
 	}
 	if err := cfg.Save(); err != nil {
 		return err
@@ -230,6 +356,10 @@ func cmdInit() error {
 	fmt.Printf(`Set up %s. Profile "main" is your current Claude Code login (%s).
 
 Add another account with:  aswap add <name>
+
+Local model proxy (optional):  aswap serve
+  http://127.0.0.1:8787, model "round-robin" rotates across the
+  providers whose API keys are in your environment.
 
 Note: use only accounts that are yours. Anthropic's terms do not allow
 sharing accounts, and switching accounts to get around usage limits can
@@ -619,4 +749,120 @@ func cmdRemove(cfg *config.Config, args []string) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+const setUsage = `usage: aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME] [--no-default]
+
+Writes the proxy URL and client token into the agent's own config, so
+the agent needs no environment variables. The token comes from --token,
+ASWAP_PROXY_TOKEN or ~/.aswap/proxy_token (created when missing).
+
+  claude     ~/.claude/settings.json        env: ANTHROPIC_BASE_URL,
+                                             ANTHROPIC_AUTH_TOKEN, model
+  codex      ~/.codex/config.toml           model_providers.aswap
+  opencode   ~/.config/opencode/opencode.json   provider aswap
+  pi         ~/.pi/agent/models.json        provider aswap, default model
+
+Options:
+  --addr URL      proxy address (default: the config's proxy_addr)
+  --token TOKEN   client token to write (default: the stored token)
+  --model NAME    model the agent asks for (default "round-robin")
+  --no-default    only register the proxy; keep the agent's current
+                  default model (claude: only ANTHROPIC_MODEL is set)
+
+Examples:
+  aswap set pi
+  aswap set claude --model qwen/qwen3-max
+  aswap set opencode --addr 127.0.0.1:9000 --no-default`
+
+func cmdSet(cfg *config.Config, args []string) (int, error) {
+	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
+		fmt.Print(setUsage)
+		fmt.Println("\nCurrent files:")
+		for _, a := range agentset.Agents() {
+			fmt.Printf("  %-9s %-12s %s\n", a.Name, a.Use, a.Config)
+		}
+		return 0, nil
+	}
+	agent := args[0]
+	addr := cfg.ProxyAddr
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	model := "round-robin"
+	token := ""
+	keepDefault := false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		next := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", a)
+			}
+			i++
+			return args[i], nil
+		}
+		var err error
+		switch {
+		case a == "--addr":
+			addr, err = next()
+		case strings.HasPrefix(a, "--addr="):
+			addr = strings.TrimPrefix(a, "--addr=")
+		case a == "--token":
+			token, err = next()
+		case strings.HasPrefix(a, "--token="):
+			token = strings.TrimPrefix(a, "--token=")
+		case a == "--model", a == "--model-id":
+			model, err = next()
+		case strings.HasPrefix(a, "--model="):
+			model = strings.TrimPrefix(a, "--model=")
+		case a == "--no-default":
+			keepDefault = true
+		case a == "--help", a == "-h":
+			fmt.Println(setUsage)
+			return 0, nil
+		default:
+			return 2, fmt.Errorf("unknown option %q\n%s", a, setUsage)
+		}
+		if err != nil {
+			return 2, err
+		}
+	}
+	base := proxyURL(addr)
+	if token == "" {
+		token = os.Getenv("ASWAP_PROXY_TOKEN")
+	}
+	if token == "" {
+		t, err := proxy.LoadOrCreateToken(config.Home())
+		if err != nil {
+			return 1, err
+		}
+		token = t
+	}
+	res, err := agentset.Set(agent, agentset.Options{
+		BaseURL:     base,
+		Token:       token,
+		Model:       model,
+		KeepDefault: keepDefault,
+	})
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("aswap set %s: %s\n  %s\n", res.Agent, res.Path, res.Note)
+	return 0, nil
+}
+
+// proxyURL turns a listen address into a client-facing base URL.
+func proxyURL(addr string) string {
+	if strings.Contains(addr, "://") {
+		return strings.TrimSuffix(addr, "/")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + strings.TrimSuffix(addr, "/")
+	}
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }

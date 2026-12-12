@@ -1,18 +1,25 @@
-# aswap: auto-switch Claude Code accounts when you hit the usage limit
+# aswap: auto-switch Claude Code, Codex CLI and OpenCode accounts when you hit the usage limit
 
 [![Release](https://img.shields.io/github/v/release/jauharibill/aswap)](https://github.com/jauharibill/aswap/releases/latest)
 [![Homebrew](https://img.shields.io/badge/homebrew-jauharibill%2Ftap%2Faswap-orange)](https://github.com/jauharibill/homebrew-tap)
 [![Go](https://img.shields.io/github/go-mod/go-version/jauharibill/aswap)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**aswap** is a small CLI that runs [Claude Code](https://code.claude.com/docs/en/overview)
-across several of **your own** Claude accounts (Pro or Max). When the account
-you are on hits its **5-hour limit** or **weekly limit**, aswap stops Claude
-Code and **resumes the same session on your next account** that still has
-usage left, with the same options, transcript and project.
+**aswap** is a small CLI that runs [Claude Code](https://code.claude.com/docs/en/overview),
+the [Codex CLI](https://developers.openai.com/codex/cli) and
+[OpenCode](https://opencode.ai) across several of **your own** accounts. When
+the account you are on hits its **5-hour limit**, **weekly limit** or quota,
+aswap stops the tool and **resumes the same session on your next account**
+that still has usage left, with the same options and the same conversation.
 
-No proxy, no API keys. aswap drives the official `claude` CLI with one config
-directory per account.
+No proxy, no API keys. aswap drives each tool's own CLI and its own resume:
+`claude --resume`, `codex resume` and `opencode --session`.
+
+| Tool | Accounts are | Limit comes from | Resumed with |
+| --- | --- | --- | --- |
+| Claude Code | one `CLAUDE_CONFIG_DIR` per account | `usage_limit_reached` in the session transcript | `claude --resume <id>` |
+| Codex CLI | one `CODEX_HOME` per account | the refused request in the thread's rollout file | `codex resume <thread>` |
+| OpenCode | OpenCode's own accounts | `provider.quota` in the session database | `opencode --session <id>` |
 
 ![aswap demo: a Claude Code session hits the 5-hour limit on one account and continues on the next](docs/demo.svg)
 
@@ -20,20 +27,21 @@ directory per account.
 
 ## The problem
 
-You are in the middle of a task and Claude Code stops with:
+You are in the middle of a task and the tool stops with:
 
 ```text
 You've hit your 5-hour limit · resets 2:10pm
 You've hit your weekly limit · resets 8am
 ```
 
-If you have a second Claude account (for example personal and work), you
-normally have to quit, log out, log in to the other account, and find your
-session again. aswap does that for you, as soon as the limit appears.
+If you have a second account (for example personal and work), you normally
+have to quit, log out, log in to the other account, and find your session
+again. aswap does that for you, as soon as the limit appears.
 
-> Use only accounts that belong to you. Anthropic's terms forbid sharing
-> accounts, and rotating accounts to get around usage limits can get them
-> flagged. Set `"auto_switch": false` to only record limits and switch by hand.
+> Use only accounts that belong to you. The terms of Anthropic and OpenAI
+> forbid sharing accounts, and rotating accounts to get around usage limits
+> can get them flagged. Set `"auto_switch": false` to only record limits and
+> switch by hand.
 
 ## Features
 
@@ -47,9 +55,12 @@ session again. aswap does that for you, as soon as the limit appears.
 - **Knows when each account resets**: `aswap status` shows which account is
   limited and until when (5-hour or weekly).
 - **Drop-in for `claude`**: `alias claude='aswap run'`. All claude flags work.
-- **Update check**: tells you when a new aswap release is out, without
-  slowing down startup.
+  `aswap codex …` and `aswap opencode …` do the same for the other two tools.
+- **Update check and self-update**: tells you when a new aswap release is out,
+  without slowing down startup. `aswap update` installs it.
 - macOS and Linux, a single Go binary, installable with Homebrew.
+  (OpenCode support also needs the `sqlite3` command, to read its session
+  database.)
 
 ## Install
 
@@ -79,6 +90,34 @@ aswap run                  # use instead of `claude`; all claude flags work
 alias claude='aswap run'   # optional
 ```
 
+### Codex CLI
+
+Each Codex account gets its own `CODEX_HOME` under `~/.aswap/codex/<name>`.
+Codex keys its keyring entry by that path, so the logins stay apart, and the
+`sessions` folder is shared between them so a thread can be resumed anywhere.
+
+```sh
+aswap add main --provider codex --dir ~/.codex   # the account you already use
+aswap add work --provider codex                  # a new one: runs `codex login`
+aswap codex                                      # instead of `codex`
+```
+
+### OpenCode
+
+OpenCode already holds several accounts and switches between them itself, so
+an aswap profile points at one of its accounts. Use the integration id and the
+account label that `opencode auth list` shows:
+
+```sh
+opencode auth list
+aswap add work  --provider opencode --integration opencode --credential "Work"
+aswap add spare --provider opencode --integration opencode --credential "Spare"
+aswap opencode                                   # instead of `opencode`
+```
+
+Switching here means `opencode auth switch`, which changes the active account
+for **every** OpenCode run on the machine, and aswap does not change it back.
+
 After a switch, Claude Code may say the session belongs to another account
 and ask you to choose. Pick the new account and carry on. Set
 `"resume_prompt": "continue"` in `~/.aswap/config.json` to send a message
@@ -96,9 +135,15 @@ account can have its own directory. aswap creates and manages those
 directories (`aswap env <name>` prints the export line if you want to use one
 by hand).
 
-**Does aswap use a proxy or the Anthropic API?**
-No. It starts the official `claude` binary and reads its local transcripts. No
-traffic goes through aswap.
+**Does aswap use a proxy or a provider API?**
+No. It starts the official `claude`, `codex` or `opencode` binary and reads
+the session logs they write locally. No traffic goes through aswap.
+
+**Does it work with Codex and OpenCode too?**
+Yes, with `aswap codex …` and `aswap opencode …`. Each tool keeps its own
+accounts and its own resume; see the table above. Note that Codex and OpenCode
+support is newer and has not yet been run end to end against two real
+accounts.
 
 **Will I lose my conversation when switching accounts?**
 No. All accounts share Claude Code's `projects/` directory, so the next
@@ -107,6 +152,11 @@ account resumes the same transcript with `--resume`.
 **Does it work with Claude Pro and Claude Max?**
 It works with any Claude subscription that Claude Code can sign in to. Each
 account has its own limits; aswap just moves to the one that has usage left.
+
+**Why does `aswap codex --profile work` not pick codex's own profile?**
+`--profile` before the tool's arguments is aswap's account. Codex has a flag
+of the same name for its config profiles: pass that one after `--`, or as
+`-p`, for example `aswap codex -p my-codex-profile`.
 
 ## How it works
 
@@ -137,17 +187,35 @@ claude starts without waiting. If a newer version is found, aswap says so
 before claude starts on the next run, or after claude exits if the check
 finished during this run. It only reads the `releases/latest` redirect, so
 it does not use the GitHub API quota. `aswap version` checks right away.
+
+`aswap update` installs the newest release the same way aswap was installed:
+`brew upgrade` for Homebrew, `go install …@<tag>` for Go, and for a release
+binary it downloads the archive, checks its SHA-256 against `checksums.txt`
+and replaces the binary. `aswap update --check` only tells you what it would do.
 Turn it off with `ASWAP_NO_UPDATE_CHECK=1`. Local `dev` builds never check.
 
 ## Limits
 
-- Each profile is used at most once per `aswap run`. When every account is
-  limited, aswap stays on the current one and tells you the first reset time.
+- Each profile is used at most once per run. When every account is limited,
+  aswap stays on the current one and tells you the first reset time.
 - After `/clear` (new session id), the resume picker (`-r` with no id) or
-  `--fork-session`, aswap does not know the session id and stops watching for that run.
+  `--fork-session`, aswap does not know the session id and stops watching that run.
+  The same goes for `codex resume` with the picker, and for `codex fork`.
 - `-p/--print` and `--worktree` runs pick an account but do not switch mid-run.
+  A `-p` run still records the limit it hits, so the next run starts elsewhere.
 - If Claude Code rewrites `settings.json` in a profile instead of writing
   through the link, `aswap sync` moves that copy aside (`*.aswap-bak-*`) and relinks.
+- **Codex:** aswap switches when the backend refuses a request, not when a
+  usage window merely reads 100%, so it does not stop codex in the middle of a
+  turn. A thread resumed on another account may not appear in the first
+  account's `codex resume` picker; `aswap codex` passes the id, so it still
+  resumes.
+- **OpenCode:** aswap runs opencode with `--standalone`, so the run uses the
+  account that is active now rather than the one the background server signed
+  in as (set `"opencode_shared_server": true` to turn that off). When a
+  provider reports a quota error without saying when it resets, aswap waits
+  one hour before trying that account again; change it with
+  `"quota_fallback": "30m"`.
 
 ## Related
 
@@ -164,4 +232,5 @@ sh scripts/release.sh vX.Y.Z   # archives + checksums in dist/
 ## License
 
 MIT. aswap is an independent project and is not affiliated with or endorsed
-by Anthropic. Claude and Claude Code are trademarks of Anthropic.
+by Anthropic, OpenAI or the OpenCode project. Claude and Claude Code are
+trademarks of Anthropic; Codex is a trademark of OpenAI.
