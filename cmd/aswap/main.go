@@ -228,10 +228,16 @@ check with --no-token (only sensible on a machine only you use).
 Point an agent at this proxy without exporting anything:
   aswap set claude | codex | opencode | pi
 
+Subscriptions work too: the built-in "claude" provider reuses the Claude
+Code login already on this machine, refreshing it as needed, and rotates
+across every Claude Code profile under ~/.aswap/profiles when one is rate
+limited. API keys still work and are used for the other providers.
+
 The model name "round-robin" is built in: every new client request goes
-to the next provider that has a key, and a failing target falls through
-to the next one. A request without a model also uses "round-robin".
-Add your own lists with "proxy_aliases" in config.json.
+to the next provider that has a key (or a subscription login), and a
+failing target falls through to the next one. A request without a model
+also uses "round-robin". Add your own lists with "proxy_aliases" in
+config.json.
 
   Claude Code:   ANTHROPIC_BASE_URL=http://127.0.0.1:8787
                  ANTHROPIC_AUTH_TOKEN=<token>
@@ -273,6 +279,13 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	})
 	srv.Verbose = verbose
 	srv.Resolver.SetAliases(cfg.ProxyAliases)
+	claudeDirs := []string{config.MainClaudeDir()}
+	for _, p := range cfg.Profiles {
+		if p.Kind() == config.Claude && p.Dir != "" {
+			claudeDirs = append(claudeDirs, p.Dir)
+		}
+	}
+	srv.SetClaudeDirs(claudeDirs)
 
 	token := os.Getenv("ASWAP_PROXY_TOKEN")
 	tokenSource := "ASWAP_PROXY_TOKEN"
@@ -314,9 +327,10 @@ Codex CLI (~/.codex/config.toml, Responses API only):
 
 Providers (name, dialect, base URL, keys):
 %s
-Only the configured API keys are used. Credentials sent by a client are
-never forwarded upstream, so a Claude/Codex subscription login is not
-exposed. Point an agent at it with: aswap set claude|codex|opencode|pi
+Only configured credentials are used: API keys from the environment and
+the Claude Code login on this machine ("claude" provider). Credentials
+sent by a client are never forwarded upstream. Point an agent at it with:
+aswap set claude|codex|opencode|pi
 `, addr, tokenLine, addr, token, addr, token, addr, srv.Summary())
 	return 0, srv.Serve(ctx, addr)
 }

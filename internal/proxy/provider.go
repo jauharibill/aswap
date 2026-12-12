@@ -19,7 +19,8 @@ import (
 )
 
 // DefaultProviders are the upstreams `aswap serve` knows without any
-// config. Each one is used only when its API key variable is set.
+// config. Each one is used only when it has a credential: an API key in
+// its environment variable, or, for "claude", a Claude Code login.
 func DefaultProviders() []config.Provider {
 	return []config.Provider{
 		{
@@ -27,6 +28,14 @@ func DefaultProviders() []config.Provider {
 			Type:         config.APIAnthropic,
 			BaseURL:      "https://api.anthropic.com",
 			APIKeyEnv:    "ANTHROPIC_API_KEY",
+			Models:       []string{"claude-*"},
+			DefaultModel: "claude-opus-5-5",
+		},
+		{
+			Name:         "claude",
+			Type:         config.APIAnthropic,
+			BaseURL:      "https://api.anthropic.com",
+			Auth:         config.AuthClaudeOAuth,
 			Models:       []string{"claude-*"},
 			DefaultModel: "claude-opus-5-5",
 		},
@@ -93,6 +102,9 @@ func MergeProviders(custom []config.Provider) []config.Provider {
 			if c.DefaultModel == "" {
 				c.DefaultModel = base.DefaultModel
 			}
+			if c.Auth == "" {
+				c.Auth = base.Auth
+			}
 			out[i] = c
 			continue
 		}
@@ -115,6 +127,9 @@ func builtinByName(name string) (config.Provider, bool) {
 type Resolver struct {
 	providers []config.Provider
 	aliases   map[string][]string
+	// Available overrides how a provider is judged usable. The server
+	// sets it so a subscription login counts as a credential.
+	Available func(config.Provider) bool
 }
 
 // Target is one resolved upstream: a provider and the model name that
@@ -133,6 +148,14 @@ func NewResolver(custom []config.Provider) *Resolver {
 // DefaultAlias is the model name that rotates across every provider
 // that has a key, using each provider's DefaultModel.
 const DefaultAlias = "round-robin"
+
+// usable reports whether a provider can serve a request right now.
+func (r *Resolver) usable(p config.Provider) bool {
+	if r.Available != nil {
+		return r.Available(p)
+	}
+	return len(p.Keys()) > 0
+}
 
 // SetAliases installs the model aliases from config.
 func (r *Resolver) SetAliases(m map[string][]string) {
@@ -159,7 +182,7 @@ func (r *Resolver) aliasList(name string) ([]string, bool) {
 func (r *Resolver) defaultRoundRobin() []string {
 	var out []string
 	for _, p := range r.providers {
-		if len(p.Keys()) == 0 {
+		if !r.usable(p) {
 			continue
 		}
 		model := p.DefaultModel
@@ -209,7 +232,14 @@ func (r *Resolver) NoKeyMessage() string {
 	var hints []string
 	seen := map[string]bool{}
 	for _, p := range r.providers {
-		if len(p.Keys()) > 0 {
+		if r.usable(p) {
+			continue
+		}
+		if p.Auth == config.AuthClaudeOAuth {
+			if !seen["claude"] {
+				seen["claude"] = true
+				hints = append(hints, "a Claude Code login (`claude` once, then restart aswap serve)")
+			}
 			continue
 		}
 		hint := p.APIKeyEnv
@@ -289,10 +319,18 @@ func (r *Resolver) Resolve(model string) (config.Provider, string, error) {
 			}
 		}
 	}
-	for _, p := range r.providers {
-		for _, pattern := range p.Models {
-			if ok, _ := path.Match(pattern, model); ok {
-				return p, model, nil
+	// Prefer a provider that can serve the request now (a key is set,
+	// or a subscription login is present), then fall back to a name
+	// match so the error names the provider that was expected.
+	for _, checkCredentials := range []bool{true, false} {
+		for _, p := range r.providers {
+			if checkCredentials && !r.usable(p) {
+				continue
+			}
+			for _, pattern := range p.Models {
+				if ok, _ := path.Match(pattern, model); ok {
+					return p, model, nil
+				}
 			}
 		}
 	}
@@ -304,7 +342,7 @@ func (r *Resolver) Resolve(model string) (config.Provider, string, error) {
 	// One provider with a usable key: send everything there.
 	var usable []config.Provider
 	for _, p := range r.providers {
-		if len(p.Keys()) > 0 {
+		if r.usable(p) {
 			usable = append(usable, p)
 		}
 	}

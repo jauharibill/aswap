@@ -110,6 +110,12 @@ const (
 	APIAnthropic = "anthropic"
 )
 
+// Auth kinds. An empty Auth is an API key.
+const (
+	AuthAPIKey      = "api_key"
+	AuthClaudeOAuth = "claude_oauth"
+)
+
 // Provider is one upstream API `aswap serve` can call.
 //
 // Type is the wire dialect: "openai" or "anthropic". BaseURL is the API
@@ -134,6 +140,10 @@ type Provider struct {
 	// for this provider. Empty falls back to the provider's first
 	// literal model pattern.
 	DefaultModel string `json:"default_model,omitempty"`
+	// Auth says how requests are authorized. Empty (or "api_key") uses
+	// APIKeyEnv/APIKeyEnvs/APIKey. AuthClaudeOAuth reuses a Claude Code
+	// subscription login from this machine instead of an API key.
+	Auth string `json:"auth,omitempty"`
 }
 
 // Home is aswap's own directory: $ASWAP_HOME or ~/.aswap.

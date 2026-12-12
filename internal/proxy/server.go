@@ -30,6 +30,7 @@ type Server struct {
 
 	counters      map[string]*atomic.Uint64
 	aliasCounters sync.Map // alias name -> *atomic.Uint64
+	claude        *claudeAuth
 }
 
 // NewServer builds a server for the given provider configuration.
@@ -49,11 +50,27 @@ func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
 		},
 		Logf:     logf,
 		counters: map[string]*atomic.Uint64{},
+		claude:   newClaudeAuth(nil),
+	}
+	s.Resolver.Available = func(p config.Provider) bool {
+		if len(p.Keys()) > 0 {
+			return true
+		}
+		if p.Auth == config.AuthClaudeOAuth {
+			return s.claude.Available()
+		}
+		return false
 	}
 	for _, p := range s.Resolver.Providers() {
 		s.counters[p.Name] = &atomic.Uint64{}
 	}
 	return s
+}
+
+// SetClaudeDirs tells the server where Claude Code keeps its logins:
+// the main config dir plus every aswap profile directory.
+func (s *Server) SetClaudeDirs(dirs []string) {
+	s.claude.SetDirs(dirs)
 }
 
 // Handler returns the HTTP handler.
@@ -160,9 +177,9 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Dialect() == config.APIAnthropic {
-		keys := p.Keys()
-		if len(keys) == 0 {
-			writeAnthropicError(w, http.StatusServiceUnavailable, "api_error", "provider "+p.Name+" has no API key")
+		keys, _, kerr := s.credentials(p)
+		if kerr != nil {
+			writeAnthropicError(w, http.StatusServiceUnavailable, "api_error", kerr.Error())
 			return
 		}
 		body = rewriteModel(body, model)
@@ -225,8 +242,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, clientDialect, p
 			lastErr = terr
 			continue
 		}
-		if len(t.Provider.Keys()) == 0 {
-			lastErr = fmt.Errorf("provider %s has no key: set %s", t.Provider.Name, keyHint(t.Provider))
+		if _, _, kerr := s.credentials(t.Provider); kerr != nil {
+			lastErr = kerr
 			continue
 		}
 		url := t.Provider.Endpoint(upstreamPathFor(clientDialect, t.Provider, path))
@@ -356,6 +373,20 @@ func (s *Server) resolveFirst(name string) (config.Provider, string, error) {
 	return s.Resolver.Resolve(name)
 }
 
+// credentials returns the tokens to try for a provider: API keys, or
+// live Claude Code subscription tokens.
+func (s *Server) credentials(p config.Provider) ([]string, bool, error) {
+	if p.Auth == config.AuthClaudeOAuth {
+		tokens, err := s.claude.Tokens()
+		return tokens, true, err
+	}
+	keys := p.Keys()
+	if len(keys) == 0 {
+		return nil, false, fmt.Errorf("provider %s has no key: set %s", p.Name, keyHint(p))
+	}
+	return keys, false, nil
+}
+
 func isDefaultAlias(name string) bool {
 	return name == DefaultAlias || name == "auto" || name == "default"
 }
@@ -367,9 +398,9 @@ func (s *Server) aliasCounter(name string) *atomic.Uint64 {
 
 // attempt sends the request to one provider, trying each of its keys.
 func (s *Server) attempt(ctx context.Context, p config.Provider, url string, body []byte, stream bool, orig *http.Request) (*http.Response, error) {
-	keys := p.Keys()
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("provider %s has no key", p.Name)
+	keys, oauth, err := s.credentials(p)
+	if err != nil {
+		return nil, err
 	}
 	startAt := 0
 	if c := s.counters[p.Name]; c != nil {
@@ -380,6 +411,14 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 		key := keys[(startAt+i)%len(keys)]
 		attemptStart := time.Now()
 		resp, err := s.do(ctx, p, key, url, body, stream, orig)
+		if err == nil && oauth && resp.StatusCode == http.StatusUnauthorized {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			resp.Body.Close()
+			if fresh, rerr := s.claude.Refresh(key); rerr == nil {
+				key = fresh
+				resp, err = s.do(ctx, p, key, url, body, stream, orig)
+			}
+		}
 		if err != nil {
 			lastErr = err
 			if s.Verbose {
@@ -403,16 +442,19 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 func keyName(i int) string { return fmt.Sprintf("key #%d", i+1) }
 
 func upstreamPathFor(clientDialect string, p config.Provider, path string) string {
+	pth := path
 	switch {
 	case clientDialect == config.APIAnthropic && p.Dialect() == config.APIAnthropic:
-		return "/v1/messages"
+		pth = "/v1/messages"
 	case clientDialect == config.APIAnthropic:
-		return "/v1/chat/completions"
+		pth = "/v1/chat/completions"
 	case p.Dialect() == config.APIAnthropic:
-		return "/v1/messages"
-	default:
-		return path
+		pth = "/v1/messages"
 	}
+	if p.Auth == config.AuthClaudeOAuth && strings.HasPrefix(pth, "/v1/messages") && !strings.Contains(pth, "?") {
+		pth += "?beta=true"
+	}
+	return pth
 }
 
 // translateRequest rewrites the model, or converts between dialects.
@@ -479,6 +521,9 @@ func respondNonStream(w http.ResponseWriter, clientDialect string, p config.Prov
 
 // do sends one upstream request with aswap's own credentials.
 func (s *Server) do(ctx context.Context, p config.Provider, key, url string, body []byte, stream bool, orig *http.Request) (*http.Response, error) {
+	if p.Auth == config.AuthClaudeOAuth && !strings.Contains(url, "/count_tokens") {
+		body = injectBillingHeader(body)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -487,19 +532,31 @@ func (s *Server) do(ctx context.Context, p config.Provider, key, url string, bod
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	if p.Dialect() == config.APIAnthropic {
+	switch {
+	case p.Auth == config.AuthClaudeOAuth:
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("anthropic-version", firstNonEmpty(orig.Header.Get("anthropic-version"), "2023-06-01"))
+		req.Header.Set("anthropic-beta", claudeBeta)
+		req.Header.Set("anthropic-dangerous-direct-browser-access", "true")
+		req.Header.Set("x-app", "cli")
+		req.Header.Set("X-Claude-Code-Session-Id", newSessionID())
+	case p.Dialect() == config.APIAnthropic:
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", firstNonEmpty(orig.Header.Get("anthropic-version"), "2023-06-01"))
 		if beta := orig.Header.Get("anthropic-beta"); beta != "" {
 			req.Header.Set("anthropic-beta", beta)
 		}
-	} else {
+	default:
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	for k, v := range p.Headers {
 		req.Header.Set(k, v)
 	}
-	req.Header.Set("User-Agent", "aswap-proxy")
+	if p.Auth == config.AuthClaudeOAuth {
+		req.Header.Set("User-Agent", "claude-cli/"+claudeCLIVersion()+" (external, cli)")
+	} else {
+		req.Header.Set("User-Agent", "aswap-proxy")
+	}
 	return s.Client.Do(req)
 }
 
@@ -613,7 +670,14 @@ func (s *Server) Summary() string {
 	for _, p := range s.Resolver.Providers() {
 		keys := len(p.Keys())
 		status := "no key"
-		if keys > 0 {
+		switch {
+		case p.Auth == config.AuthClaudeOAuth:
+			if n := s.claude.Count(); n > 0 {
+				status = fmt.Sprintf("%d Claude login(s)", n)
+			} else {
+				status = "no Claude login"
+			}
+		case keys > 0:
 			status = fmt.Sprintf("%d key(s)", keys)
 		}
 		fmt.Fprintf(&b, "  %-10s %-9s %-55s %s\n", p.Name, p.Dialect(), p.BaseURL, status)
