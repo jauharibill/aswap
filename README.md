@@ -1,5 +1,9 @@
 # aswap
 
+![aswap demo: a Claude Code session hits the 5-hour limit on one account and continues on the next](docs/demo.svg)
+
+<sub>Simulated demo with made-up accounts. The `[aswap]` lines are what aswap prints; the Claude Code screen is simplified. Regenerate with `python3 docs/demo/make_demo.py`.</sub>
+
 Run Claude Code across several of **your own** Claude accounts. When the
 account you are on hits its 5-hour or weekly limit, aswap stops Claude
 Code and resumes the same session on the next account that has usage left.
