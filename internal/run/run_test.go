@@ -1,0 +1,333 @@
+package run_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jauharibill/aswap/internal/config"
+	"github.com/jauharibill/aswap/internal/run"
+
+	_ "github.com/jauharibill/aswap/internal/provider/claude"
+	_ "github.com/jauharibill/aswap/internal/provider/codex"
+	_ "github.com/jauharibill/aswap/internal/provider/opencode"
+)
+
+// These tests drive aswap end to end against stand-in tools: small
+// shell scripts that record the argv and the environment they were
+// given, write the limit record their real counterpart would write, and
+// then wait to be stopped. They check what cannot be checked against
+// the real tools here, which need two signed-in accounts: that aswap
+// notices the limit, stops the tool, starts the next account with the
+// right environment, and resumes the same session.
+
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runLog is the record each stand-in tool appends per invocation.
+func runLog(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the tool was never run: %v", err)
+	}
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestCodexSwitchesAccountAndResumesTheSameThread(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	mainCodex := filepath.Join(home, "main-codex")
+	t.Setenv("ASWAP_MAIN_CODEX_DIR", mainCodex)
+	if err := os.MkdirAll(filepath.Join(mainCodex, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	log := filepath.Join(home, "codex.log")
+	thread := "11111111-2222-3333-4444-555555555555"
+	// The stand-in codex: on a fresh run it writes a rollout file whose
+	// usage snapshot is full, as codex does when an account runs out.
+	// On `resume <id>` it only records how it was called.
+	writeScript(t, filepath.Join(home, "codex"), `
+echo "ARGS:$* CODEX_HOME=$CODEX_HOME" >> `+log+`
+case "$1" in
+  login) echo "Logged in with ChatGPT (tester@example.com)"; exit 0 ;;
+esac
+case "$*" in
+  *resume*) exit 0 ;;
+esac
+dir="$CODEX_HOME/sessions/2026/12/12"
+mkdir -p "$dir"
+f="$dir/rollout-2026-12-12T10-00-00-`+thread+`.jsonl"
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"timestamp":"%s","type":"session_meta","payload":{"session_id":"%s","id":"%s","timestamp":"%s","cwd":"%s"}}\n' \
+  "$now" "`+thread+`" "`+thread+`" "$now" "$PWD" > "$f"
+printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":%s},"secondary":null,"rate_limit_reached_type":"rate_limit_reached"}}}\n' \
+  "$now" "$(( $(date +%s) + 7200 ))" >> "$f"
+trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+sleep 30 &
+sleeper=$!
+wait $sleeper
+`)
+	// `codex login status` must answer for profile b to be chosen.
+	cfg := &config.Config{
+		AutoSwitch: true,
+		CodexBin:   filepath.Join(home, "codex"),
+		Profiles: []config.Profile{
+			{Name: "a", Provider: config.Codex, Dir: filepath.Join(home, "codex-a")},
+			{Name: "b", Provider: config.Codex, Dir: filepath.Join(home, "codex-b")},
+		},
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		code, err := run.Run(cfg, run.Options{Kind: config.Codex}, []string{"--model", "gpt-5"})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("aswap did not finish: it probably never switched accounts")
+	}
+
+	lines := runLog(t, log)
+	if len(lines) < 2 {
+		t.Fatalf("want a first run and a resumed run, got %q", lines)
+	}
+	first, last := lines[0], lines[len(lines)-1]
+	if !strings.Contains(first, "CODEX_HOME="+filepath.Join(home, "codex-a")) {
+		t.Errorf("the first run should use account a: %s", first)
+	}
+	if !strings.Contains(last, "CODEX_HOME="+filepath.Join(home, "codex-b")) {
+		t.Errorf("after the limit the run should move to account b: %s", last)
+	}
+	if !strings.Contains(last, "ARGS:resume") {
+		t.Errorf("the switch should use codex's own resume: %s", last)
+	}
+	if !strings.Contains(last, thread) {
+		t.Errorf("it should resume the same thread %s: %s", thread, last)
+	}
+	if !strings.Contains(last, "--model gpt-5") {
+		t.Errorf("the original options should be kept: %s", last)
+	}
+
+	// The limit must be remembered, so the next aswap run starts on b.
+	s, err := config.UpdateState(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, limited := s.Limited("codex:a", time.Now()); !limited {
+		t.Errorf("account a should be recorded as limited: %+v", s.Limits)
+	}
+	if _, limited := s.Limited("codex:b", time.Now()); limited {
+		t.Error("account b should not be marked limited")
+	}
+}
+
+func TestClaudeStillSwitchesAfterTheProviderRefactor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	mainClaude := filepath.Join(home, "main-claude")
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", mainClaude)
+	t.Setenv("ASWAP_MAIN_CLAUDE_JSON", filepath.Join(home, "main.claude.json"))
+	if err := os.MkdirAll(filepath.Join(mainClaude, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "main.claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	log := filepath.Join(home, "claude.log")
+	// The stand-in claude writes the usage-limit record Claude Code
+	// writes into the session transcript, under the session id aswap
+	// gave it with --session-id.
+	writeScript(t, filepath.Join(home, "claude"), `
+echo "ARGS:$* DIR=$CLAUDE_CONFIG_DIR" >> `+log+`
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","email":"t@example.com","subscriptionType":"max"}'; exit 0 ;;
+esac
+case "$*" in
+  *--resume*) exit 0 ;;
+esac
+id=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--session-id" ]; then id="$2"; fi
+  shift
+done
+slug=$(printf '%s' "$PWD" | sed 's/[^a-zA-Z0-9]/-/g')
+dir="$CLAUDE_CONFIG_DIR/projects/$slug"
+mkdir -p "$dir"
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"type":"assistant","sessionId":"%s","timestamp":"%s","isApiErrorMessage":true,"apiError":"usage_limit_reached","quotaLimits":{"resetsAt":%s,"rateLimitType":"five_hour"},"apiErrorParams":{"plan_limit_line":"You have hit your 5-hour limit"}}
+'   "$id" "$now" "$(( $(date +%s) + 7200 ))" >> "$dir/$id.jsonl"
+trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+sleep 30 &
+sleeper=$!
+wait $sleeper
+`)
+	cfg := &config.Config{
+		AutoSwitch: true,
+		ClaudeBin:  filepath.Join(home, "claude"),
+		Profiles: []config.Profile{
+			{Name: "main", Dir: filepath.Join(home, "claude-a")},
+			{Name: "work", Dir: filepath.Join(home, "claude-b")},
+		},
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		code, err := run.Run(cfg, run.Options{}, []string{"--model", "opus"})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("aswap did not finish: it probably never switched accounts")
+	}
+
+	lines := runLog(t, log)
+	first, last := lines[0], lines[len(lines)-1]
+	if !strings.Contains(first, "--session-id") {
+		t.Errorf("a new conversation should get its own session id: %s", first)
+	}
+	if !strings.Contains(first, "DIR="+filepath.Join(home, "claude-a")) {
+		t.Errorf("the first run should use the first profile: %s", first)
+	}
+	if !strings.Contains(last, "DIR="+filepath.Join(home, "claude-b")) {
+		t.Errorf("after the limit it should move to the second profile: %s", last)
+	}
+	if !strings.Contains(last, "--resume") || !strings.Contains(last, "--model opus") {
+		t.Errorf("the switch should resume the session with the same options: %s", last)
+	}
+	// A claude profile keeps its bare name in the state file.
+	s, err := config.UpdateState(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, limited := s.Limited("main", time.Now()); !limited {
+		t.Errorf("profile main should be recorded as limited: %+v", s.Limits)
+	}
+}
+
+func TestOpencodeSwitchesAccountAndResumesTheSameSession(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/sqlite3"); err != nil {
+		if _, err := os.Stat("/opt/homebrew/bin/sqlite3"); err != nil {
+			t.Skip("sqlite3 is not installed")
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	data := filepath.Join(home, "opencode-data")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASWAP_OPENCODE_DATA_DIR", data)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	log := filepath.Join(home, "opencode.log")
+	db := filepath.Join(data, "opencode.db")
+	// The stand-in opencode: it creates a session row and an assistant
+	// message carrying the quota error OpenCode records (type
+	// provider.quota, status 429), then waits.
+	writeScript(t, filepath.Join(home, "opencode"), `
+echo "ARGS:$*" >> `+log+`
+case "$1 $2" in
+  "auth switch") exit 0 ;;
+  "auth list") echo "OpenCode  Work  stored"; echo "OpenCode  Spare  stored"; exit 0 ;;
+esac
+case "$*" in
+  *--session*) exit 0 ;;
+esac
+now=$(( $(date +%s) * 1000 ))
+sqlite3 `+db+` "insert into session_v2 (id, directory, time_created, time_updated) values ('ses_new', '$PWD', $now, $now);
+insert into session_message (id, session_id, type, seq, time_created, time_updated, data)
+values ('m1','ses_new','assistant',1,$now,$now,'{\"error\":{\"type\":\"provider.quota\",\"message\":\"Rate limit exceeded. Please try again later.\",\"status\":429}}');"
+trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+sleep 30 &
+sleeper=$!
+wait $sleeper
+`)
+	schema := `create table session_v2 (id text primary key, parent_id text, directory text not null,
+	  time_created integer not null, time_updated integer not null);
+	create table session_message (id text primary key, session_id text not null, type text not null,
+	  seq integer not null, time_created integer not null, time_updated integer not null, data text not null);`
+	mustSQL(t, db, schema)
+
+	cfg := &config.Config{
+		AutoSwitch:  true,
+		OpencodeBin: filepath.Join(home, "opencode"),
+		Profiles: []config.Profile{
+			{Name: "work", Provider: config.Opencode, Integration: "opencode", Credential: "Work"},
+			{Name: "spare", Provider: config.Opencode, Integration: "opencode", Credential: "Spare"},
+		},
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		code, err := run.Run(cfg, run.Options{Kind: config.Opencode}, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	select {
+	case <-done:
+	case <-time.After(40 * time.Second):
+		t.Fatal("aswap did not finish: it probably never switched accounts")
+	}
+
+	lines := runLog(t, log)
+	var switched []string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "ARGS:auth switch") {
+			switched = append(switched, l)
+		}
+	}
+	if len(switched) < 2 {
+		t.Fatalf("want an auth switch for each account, got %q", lines)
+	}
+	if !strings.Contains(switched[0], "Work") || !strings.Contains(switched[len(switched)-1], "Spare") {
+		t.Errorf("want the active account to move from Work to Spare, got %q", switched)
+	}
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "--session ses_new") {
+		t.Errorf("the switch should resume the same session: %s", last)
+	}
+	if !strings.Contains(last, "--standalone") {
+		t.Errorf("aswap should keep the run off the shared background server: %s", last)
+	}
+}
+
+func mustSQL(t *testing.T, db, sql string) {
+	t.Helper()
+	cmd := execCommand("sqlite3", db, sql)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v: %s", err, out)
+	}
+}
+
+var execCommand = exec.Command

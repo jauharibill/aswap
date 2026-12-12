@@ -18,30 +18,43 @@ import (
 
 	"github.com/jauharibill/aswap/internal/config"
 	"github.com/jauharibill/aswap/internal/profile"
+	"github.com/jauharibill/aswap/internal/provider"
 	"github.com/jauharibill/aswap/internal/run"
 	"github.com/jauharibill/aswap/internal/update"
+
+	// The adapters register themselves with the provider package.
+	_ "github.com/jauharibill/aswap/internal/provider/claude"
+	_ "github.com/jauharibill/aswap/internal/provider/codex"
+	_ "github.com/jauharibill/aswap/internal/provider/opencode"
 )
 
 // version is set at release build time (-ldflags "-X main.version=vX.Y.Z").
 // Without it, the version from `go install …@vX.Y.Z` is used, or "dev".
 var version string
 
-const usage = `aswap — run Claude Code across your own Claude accounts
+const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own accounts
 
   aswap init                 set up ~/.aswap with your current login as profile "main"
-  aswap add <name>           add an account: new config dir, shared settings, then sign in
+  aswap add <name> [--provider claude|codex|opencode]
+                             add an account and sign in
   aswap login <name>         sign in (again) on a profile
   aswap status               accounts, who is signed in, known limits
   aswap run [--profile P] [claude args…]
                              start claude on the first account with usage left;
                              on a usage limit, resume the session on the next one
-  aswap sync                 re-link shared files and copy MCP servers into every profile
+  aswap codex    [--profile P] [codex args…]     the same for the Codex CLI
+  aswap opencode [--profile P] [opencode args…]  the same for OpenCode
+  aswap sync                 re-link shared files and copy settings into every profile
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
   aswap remove <name>        drop a profile from the list (its folder is kept)
   aswap version              print the version and check for a newer release
 
-Every "aswap run" checks GitHub for a newer release without delaying claude.
+A profile of another tool is written "codex/work" where a name is ambiguous.
+For OpenCode, add an account that "opencode auth list" already shows:
+  aswap add work --provider opencode --integration opencode --credential "Work"
+
+Every run checks GitHub for a newer release without delaying the tool.
 Turn it off with ASWAP_NO_UPDATE_CHECK=1.
 
 Tip: alias claude='aswap run'
@@ -84,11 +97,15 @@ func dispatch(cmd string, args []string) (int, error) {
 		return 0, cmdLogin(cfg, args)
 	case "status", "list", "ls":
 		return 0, cmdStatus(cfg)
-	case "run":
+	case "run", "claude", "codex", "opencode":
 		opts, rest, err := runFlags(args)
 		if err != nil {
 			return 2, err
 		}
+		if cmd == "run" {
+			cmd = config.Claude
+		}
+		opts.Kind = cmd
 		upd := update.Start(printNotice)
 		code, err := run.Run(cfg, opts, rest)
 		upd.Finish(printNotice, 2*time.Second)
@@ -177,46 +194,100 @@ to only record limits and switch by hand.
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
+const addUsage = `usage: aswap add <name> [--provider claude|codex|opencode] [--no-login]
+                  [--integration <id> --credential <label>]   (OpenCode)`
+
 func cmdAdd(cfg *config.Config, args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: aswap add <name> [--no-login]")
+		return errors.New(addUsage)
 	}
 	name := args[0]
-	noLogin := len(args) > 1 && args[1] == "--no-login"
+	kind := config.Claude
+	noLogin := false
+	integration, credential := "", ""
+	for i := 1; i < len(args); i++ {
+		next := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", args[i])
+			}
+			i++
+			return args[i], nil
+		}
+		var err error
+		switch args[i] {
+		case "--no-login":
+			noLogin = true
+		case "--provider", "-P":
+			kind, err = next()
+		case "--integration":
+			integration, err = next()
+		case "--credential":
+			credential, err = next()
+		default:
+			return fmt.Errorf("unknown option %q\n%s", args[i], addUsage)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	pr, ok := provider.ByKind(kind)
+	if !ok {
+		return fmt.Errorf("unknown tool %q: use claude, codex or opencode", kind)
+	}
 	if !validName.MatchString(name) {
 		return fmt.Errorf("profile name %q: use lowercase letters, digits, - or _", name)
 	}
-	if _, ok := cfg.Find(name); ok {
-		return fmt.Errorf("profile %q already exists", name)
+	if _, ok := cfg.FindIn(kind, name); ok {
+		return fmt.Errorf("%s profile %q already exists", kind, name)
 	}
-	p := config.Profile{Name: name, Dir: filepath.Join(config.ProfilesDir(), name)}
-	if err := setupProfile(p); err != nil {
+	p := config.Profile{Name: name, Provider: kind, Dir: pr.NewProfileDir(name),
+		Integration: integration, Credential: credential}
+	if kind == config.Opencode {
+		if integration == "" || credential == "" {
+			return errors.New("an OpenCode profile needs --integration and --credential: see `opencode auth list` for the names")
+		}
+		noLogin = true // the account is already in OpenCode
+	}
+	if err := setupProfile(cfg, p); err != nil {
 		return err
 	}
 	cfg.Profiles = append(cfg.Profiles, p)
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("Added profile %s (%s).\n", name, p.Dir)
+	if p.Dir != "" {
+		fmt.Printf("Added profile %s (%s).\n", p.Label(), p.Dir)
+	} else {
+		fmt.Printf("Added profile %s (OpenCode account %s/%s).\n", p.Label(), integration, credential)
+	}
 	if noLogin {
-		fmt.Printf("Sign in later with: aswap login %s\n", name)
+		if kind != config.Opencode {
+			fmt.Printf("Sign in later with: aswap login %s\n", p.Label())
+		}
 		return nil
 	}
 	return login(cfg, p)
 }
 
-func setupProfile(p config.Profile) error {
-	res, err := profile.Link(p.Dir)
-	for _, r := range res {
-		if r.Action == "backed-up" {
-			fmt.Printf("  %s: moved the profile's own copy to %s and linked the shared one\n", r.Name, r.Backup)
+// setupProfile links the shared files of a profile's tool and copies
+// the settings it shares between accounts.
+func setupProfile(cfg *config.Config, p config.Profile) error {
+	pr, ok := provider.For(p)
+	if !ok {
+		return fmt.Errorf("unknown tool %q", p.Kind())
+	}
+	if p.Kind() == config.Claude {
+		res, err := profile.Link(p.Dir)
+		for _, r := range res {
+			if r.Action == "backed-up" {
+				fmt.Printf("  %s: moved the profile's own copy to %s and linked the shared one\n", r.Name, r.Backup)
+			}
+		}
+		if err != nil {
+			return err
 		}
 	}
-	if err != nil {
-		return err
-	}
-	_, err = profile.SyncClaudeJSON(p)
-	return err
+	return pr.Prepare(cfg, p)
 }
 
 func cmdLogin(cfg *config.Config, args []string) error {
@@ -230,7 +301,54 @@ func cmdLogin(cfg *config.Config, args []string) error {
 	return login(cfg, p)
 }
 
+// login signs a profile in with its own tool. Claude Code gets the
+// extra Keychain check below; the other tools are run as they are.
 func login(cfg *config.Config, p config.Profile) error {
+	if p.Kind() != config.Claude {
+		return loginOther(cfg, p)
+	}
+	return loginClaude(cfg, p)
+}
+
+func loginOther(cfg *config.Config, p config.Profile) error {
+	pr, ok := provider.For(p)
+	if !ok {
+		return fmt.Errorf("unknown tool %q", p.Kind())
+	}
+	if p.Kind() == config.Opencode {
+		fmt.Printf(`OpenCode keeps its own accounts. Add or re-authorise one with:
+
+  opencode auth login
+
+then point this profile at it with --integration and --credential
+(see `+"`opencode auth list`"+`). Profile %s uses %s/%s.
+`, p.Label(), p.Integration, p.Credential)
+		return nil
+	}
+	fmt.Printf("Signing in on profile %s (%s=%s). Choose the account for this profile.\n",
+		p.Label(), p.DirEnv(), p.ConfigDir())
+	cmd := exec.Command(pr.Bin(cfg), pr.LoginArgs()...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Env = p.Env()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s login: %w", p.Kind(), err)
+	}
+	a, err := pr.AuthStatus(cfg, p)
+	if err != nil || !a.LoggedIn {
+		return fmt.Errorf("profile %s is still not signed in", p.Label())
+	}
+	fmt.Printf("Profile %s is signed in%s.\n", p.Label(), withEmail(a.Email))
+	return nil
+}
+
+func withEmail(email string) string {
+	if email == "" {
+		return ""
+	}
+	return " as " + email
+}
+
+func loginClaude(cfg *config.Config, p config.Profile) error {
 	fmt.Printf("Signing in on profile %s. Choose the Claude account for this profile in the browser.\n", p.Name)
 	wasIn := false
 	if a, err := profile.AuthStatus(cfg.ClaudeBin, p); err == nil {
@@ -299,14 +417,19 @@ func warnSameAccount(cfg *config.Config, p config.Profile, a profile.Auth) {
 }
 
 func cmdStatus(cfg *config.Config) error {
-	auths := make([]profile.Auth, len(cfg.Profiles))
+	auths := make([]provider.Auth, len(cfg.Profiles))
 	errs := make([]error, len(cfg.Profiles))
 	var wg sync.WaitGroup
 	for i, p := range cfg.Profiles {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			auths[i], errs[i] = profile.AuthStatus(cfg.ClaudeBin, p)
+			pr, ok := provider.For(p)
+			if !ok {
+				errs[i] = fmt.Errorf("unknown tool %q", p.Kind())
+				return
+			}
+			auths[i], errs[i] = pr.AuthStatus(cfg, p)
 		}()
 	}
 	wg.Wait()
@@ -316,19 +439,23 @@ func cmdStatus(cfg *config.Config) error {
 	}
 	now := time.Now()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "PROFILE\tACCOUNT\tPLAN\tLIMIT\tCONFIG DIR")
+	fmt.Fprintln(tw, "PROFILE\tTOOL\tACCOUNT\tPLAN\tLIMIT\tCONFIG DIR")
 	for i, p := range cfg.Profiles {
 		acct, plan := "not signed in", "-"
 		if errs[i] != nil {
 			acct = "error: " + errs[i].Error()
 		} else if auths[i].LoggedIn {
-			acct, plan = auths[i].Email, auths[i].SubscriptionType
+			acct, plan = orDefault(auths[i].Email, "signed in"), orDefault(auths[i].Plan, "-")
 		}
 		lim := "ok"
-		if l, limited := s.Limited(p.Name, now); limited {
+		if l, limited := s.Limited(p.StateKey(), now); limited {
 			lim = fmt.Sprintf("%s until %s", orDefault(l.Type, "limited"), l.LimitedUntil.Local().Format("Mon 15:04"))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, acct, plan, lim, p.ConfigDir())
+		where := p.ConfigDir()
+		if p.Kind() == config.Opencode {
+			where = p.Integration + "/" + p.Credential
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Kind(), acct, plan, lim, where)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -348,29 +475,32 @@ func orDefault(s, d string) string {
 
 func cmdSync(cfg *config.Config) error {
 	for _, p := range cfg.Profiles {
-		if p.Dir == "" {
-			continue
+		if p.Dir == "" || p.Kind() == config.Opencode {
+			continue // nothing of its own to link
 		}
-		if err := setupProfile(p); err != nil {
-			return fmt.Errorf("profile %s: %w", p.Name, err)
+		if err := setupProfile(cfg, p); err != nil {
+			return fmt.Errorf("profile %s: %w", p.Label(), err)
 		}
-		fmt.Printf("%s: shared files linked, MCP servers copied\n", p.Name)
+		fmt.Printf("%s: shared files linked and settings copied\n", p.Label())
 	}
 	return nil
 }
 
 func cmdReset(cfg *config.Config, args []string) error {
+	var key string
 	if len(args) > 0 {
-		if _, ok := cfg.Find(args[0]); !ok {
+		p, ok := cfg.Find(args[0])
+		if !ok {
 			return fmt.Errorf("no profile named %q", args[0])
 		}
+		key = p.StateKey()
 	}
 	_, err := config.UpdateState(func(s *config.State) {
-		if len(args) == 0 {
+		if key == "" {
 			s.Limits = map[string]config.Limit{}
 			return
 		}
-		delete(s.Limits, args[0])
+		delete(s.Limits, key)
 	})
 	if err == nil {
 		fmt.Println("Recorded limits cleared.")
@@ -386,10 +516,15 @@ func cmdEnv(cfg *config.Config, args []string) error {
 	if !ok {
 		return fmt.Errorf("no profile named %q", args[0])
 	}
-	if p.Dir == "" {
-		fmt.Println("unset CLAUDE_CONFIG_DIR")
-	} else {
-		fmt.Printf("export CLAUDE_CONFIG_DIR=%q\n", p.Dir)
+	key := p.DirEnv()
+	switch {
+	case key == "":
+		fmt.Printf("# OpenCode keeps its accounts itself; use: opencode auth switch %s %q\n",
+			p.Integration, p.Credential)
+	case p.Dir == "":
+		fmt.Println("unset " + key)
+	default:
+		fmt.Printf("export %s=%q\n", key, p.Dir)
 	}
 	return nil
 }
@@ -401,7 +536,7 @@ func cmdRemove(cfg *config.Config, args []string) error {
 	var kept []config.Profile
 	var gone *config.Profile
 	for _, p := range cfg.Profiles {
-		if p.Name == args[0] {
+		if p.Name == args[0] || p.Label() == args[0] {
 			gone = &p
 			continue
 		}
@@ -414,9 +549,11 @@ func cmdRemove(cfg *config.Config, args []string) error {
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("Removed %s from the list.", gone.Name)
-	if gone.Dir != "" {
+	fmt.Printf("Removed %s from the list.", gone.Label())
+	if gone.Dir != "" && gone.Kind() == config.Claude {
 		fmt.Printf(" Its folder %s is kept; its login stays in the macOS Keychain until you run `CLAUDE_CONFIG_DIR=%s claude auth logout`.", gone.Dir, gone.Dir)
+	} else if gone.Dir != "" {
+		fmt.Printf(" Its folder %s is kept; sign it out with `%s=%s %s logout`.", gone.Dir, gone.DirEnv(), gone.Dir, gone.Kind())
 	}
 	fmt.Println()
 	return nil

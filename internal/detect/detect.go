@@ -5,11 +5,11 @@ package detect
 import (
 	"bytes"
 	"encoding/json"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jauharibill/aswap/internal/tail"
 )
 
 // Limit is one usage-limit record from a transcript.
@@ -112,18 +112,15 @@ type Watcher struct {
 	Dir     string
 	Session string
 	Since   time.Time
-	offsets map[string]int64
-	partial map[string][]byte
+	file    *tail.File
 }
 
 // NewWatcher starts watching dir/<session>.jsonl. Neither needs to exist
 // yet. An empty session watches nothing.
 func NewWatcher(dir, session string, since time.Time) *Watcher {
-	w := &Watcher{Dir: dir, Session: session, Since: since, offsets: map[string]int64{}, partial: map[string][]byte{}}
+	w := &Watcher{Dir: dir, Session: session, Since: since}
 	if session != "" {
-		if fi, err := os.Stat(w.path()); err == nil {
-			w.offsets[w.path()] = fi.Size()
-		}
+		w.file = tail.Open(w.path())
 	}
 	return w
 }
@@ -132,60 +129,28 @@ func (w *Watcher) path() string { return filepath.Join(w.Dir, w.Session+".jsonl"
 
 // Poll reads what was appended since the last call.
 func (w *Watcher) Poll() []Limit {
-	if w.Session == "" {
+	if w.file == nil {
 		return nil
 	}
-	return w.readNew(w.path())
-}
-
-func (w *Watcher) readNew(path string) []Limit {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return nil
-	}
-	off := w.offsets[path] // 0 for a file created after we started
-	if fi.Size() < off {   // rewritten from scratch
-		off, w.partial[path] = 0, nil
-	}
-	if fi.Size() == off {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(f, fi.Size()-off))
-	if err != nil {
-		return nil
-	}
-	w.offsets[path] = off + int64(len(data))
-	data = append(w.partial[path], data...)
 	var out []Limit
-	for {
-		i := bytes.IndexByte(data, '\n')
-		if i < 0 {
-			break
-		}
-		line := data[:i]
-		data = data[i+1:]
+	for _, line := range w.file.Lines() {
 		l, ok := ParseLine(line)
-		if ok && l.At.IsZero() {
+		if !ok {
+			continue
+		}
+		if l.At.IsZero() {
 			l.At = time.Now()
 		}
 		// Since also drops old records copied into a new file, e.g. by
 		// --fork-session.
-		if ok && !l.At.Before(w.Since) {
-			l.File = path
-			if l.SessionID == "" {
-				l.SessionID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
-			}
-			out = append(out, l)
+		if l.At.Before(w.Since) {
+			continue
 		}
+		l.File = w.file.Path
+		if l.SessionID == "" {
+			l.SessionID = strings.TrimSuffix(filepath.Base(w.file.Path), ".jsonl")
+		}
+		out = append(out, l)
 	}
-	w.partial[path] = append([]byte(nil), data...)
 	return out
 }

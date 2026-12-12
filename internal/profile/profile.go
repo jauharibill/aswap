@@ -38,24 +38,32 @@ type LinkResult struct {
 	Backup string // where a diverged file was moved, for "backed-up"
 }
 
-// Link makes dir/<name> a symlink to main/<name> for every Shared entry.
-// A real file or non-empty folder already in its place (for example a
-// settings.json that Claude Code rewrote instead of writing through the
-// link) is moved aside to <name>.aswap-bak-<time>, never deleted.
+// Link makes dir/<name> a symlink to main/<name> for every Shared entry
+// of the main Claude Code directory.
 func Link(dir string) ([]LinkResult, error) {
-	main := config.MainClaudeDir()
+	return LinkInto(dir, config.MainClaudeDir(), Shared, alwaysShared)
+}
+
+// LinkInto makes dir/<name> a symlink to main/<name> for every entry in
+// shared, so several accounts of one tool see the same settings and the
+// same session history. A real file or non-empty folder already in its
+// place (for example a settings.json that the tool rewrote instead of
+// writing through the link) is moved aside to <name>.aswap-bak-<time>,
+// never deleted. Entries in always are created in the main directory
+// when missing, so the link exists before the tool writes there.
+func LinkInto(dir, main string, shared []string, always map[string]bool) ([]LinkResult, error) {
 	if filepath.Clean(dir) == filepath.Clean(main) {
-		return nil, errors.New("refusing to link the main Claude dir into itself")
+		return nil, errors.New("refusing to link a tool's main config dir into itself")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	var out []LinkResult
-	for _, name := range Shared {
+	for _, name := range shared {
 		src := filepath.Join(main, name)
 		dst := filepath.Join(dir, name)
 		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
-			if !alwaysShared[name] {
+			if !always[name] {
 				out = append(out, LinkResult{Name: name, Action: "skipped"})
 				continue
 			}

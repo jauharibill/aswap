@@ -8,15 +8,64 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
 
-// Profile is one Claude account. Dir is used as CLAUDE_CONFIG_DIR; an
-// empty Dir means Claude Code's default (~/.claude, CLAUDE_CONFIG_DIR unset).
+// Provider kinds. An empty Provider means Claude Code, so config files
+// written before aswap supported other tools keep working.
+const (
+	Claude   = "claude"
+	Codex    = "codex"
+	Opencode = "opencode"
+)
+
+// Profile is one account of one coding agent.
+//
+// Dir is the tool's own config directory: CLAUDE_CONFIG_DIR for Claude
+// Code, CODEX_HOME for Codex. An empty Dir means the tool's default
+// (~/.claude, ~/.codex), which is the account you were already using.
+//
+// OpenCode keeps every account in one place and switches between them
+// itself, so an opencode profile names an account instead of a
+// directory: Integration is the provider id as `opencode auth list`
+// shows it (for example "opencode" or "anthropic") and Credential is the
+// account's label or id.
 type Profile struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir,omitempty"`
+	Name     string `json:"name"`
+	Provider string `json:"provider,omitempty"`
+	Dir      string `json:"dir,omitempty"`
+
+	Integration string `json:"integration,omitempty"`
+	Credential  string `json:"credential,omitempty"`
+}
+
+// Kind is the profile's provider, defaulting to Claude Code.
+func (p Profile) Kind() string {
+	if p.Provider == "" {
+		return Claude
+	}
+	return p.Provider
+}
+
+// StateKey names this profile in state.json. Claude profiles keep their
+// bare name so limits recorded by older versions still count; the other
+// providers are namespaced, so a codex profile and a claude profile may
+// share a name without sharing a limit.
+func (p Profile) StateKey() string {
+	if p.Kind() == Claude {
+		return p.Name
+	}
+	return p.Kind() + ":" + p.Name
+}
+
+// Label is how a profile is shown when providers are mixed.
+func (p Profile) Label() string {
+	if p.Kind() == Claude {
+		return p.Name
+	}
+	return p.Kind() + "/" + p.Name
 }
 
 // Config is ~/.aswap/config.json.
@@ -27,6 +76,18 @@ type Config struct {
 	AutoSwitch bool `json:"auto_switch"`
 	// ClaudeBin is the claude executable (default "claude" from PATH).
 	ClaudeBin string `json:"claude_bin,omitempty"`
+	// CodexBin and OpencodeBin are the same for the other tools.
+	CodexBin    string `json:"codex_bin,omitempty"`
+	OpencodeBin string `json:"opencode_bin,omitempty"`
+	// OpencodeSharedServer keeps OpenCode's background server: without
+	// it aswap runs opencode with --standalone, so each run reads the
+	// account that is active now rather than the one the running server
+	// signed in as.
+	OpencodeSharedServer bool `json:"opencode_shared_server,omitempty"`
+	// QuotaFallback is how long a profile is treated as limited when the
+	// tool reports a quota error without saying when it resets. OpenCode
+	// reports provider quota errors this way. Empty means 1h.
+	QuotaFallback string `json:"quota_fallback,omitempty"`
 	// ResumePrompt, if set, is sent as the first message after a switch
 	// (for example "continue"). Empty: you type the next message yourself.
 	ResumePrompt string `json:"resume_prompt,omitempty"`
@@ -58,6 +119,29 @@ func MainClaudeJSON() string {
 	return filepath.Join(userHome(), ".claude.json")
 }
 
+// MainCodexDir is the default Codex home (~/.codex or $CODEX_HOME).
+func MainCodexDir() string {
+	if d := os.Getenv("ASWAP_MAIN_CODEX_DIR"); d != "" {
+		return d
+	}
+	if d := os.Getenv("CODEX_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(userHome(), ".codex")
+}
+
+// OpencodeDataDir is where OpenCode keeps its accounts and its session
+// database ($XDG_DATA_HOME/opencode, by default ~/.local/share/opencode).
+func OpencodeDataDir() string {
+	if d := os.Getenv("ASWAP_OPENCODE_DATA_DIR"); d != "" {
+		return d
+	}
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "opencode")
+	}
+	return filepath.Join(userHome(), ".local", "share", "opencode")
+}
+
 func userHome() string {
 	h, err := os.UserHomeDir()
 	if err != nil {
@@ -72,12 +156,19 @@ func ProfilesDir() string { return filepath.Join(Home(), "profiles") }
 func configPath() string { return filepath.Join(Home(), "config.json") }
 func statePath() string  { return filepath.Join(Home(), "state.json") }
 
-// ConfigDir returns the directory Claude Code really uses for p.
+// ConfigDir returns the directory the tool really uses for p.
 func (p Profile) ConfigDir() string {
-	if p.Dir == "" {
+	if p.Dir != "" {
+		return p.Dir
+	}
+	switch p.Kind() {
+	case Codex:
+		return MainCodexDir()
+	case Opencode:
+		return OpencodeDataDir()
+	default:
 		return MainClaudeDir()
 	}
-	return p.Dir
 }
 
 // ClaudeJSON returns the .claude.json path Claude Code uses for p.
@@ -88,18 +179,32 @@ func (p Profile) ClaudeJSON() string {
 	return filepath.Join(p.Dir, ".claude.json")
 }
 
-// Env returns os.Environ() with CLAUDE_CONFIG_DIR set for p (or removed
-// for the default profile).
+// DirEnv is the environment variable that points a tool at a config
+// directory. OpenCode has none: it switches accounts itself.
+func (p Profile) DirEnv() string {
+	switch p.Kind() {
+	case Codex:
+		return "CODEX_HOME"
+	case Opencode:
+		return ""
+	default:
+		return "CLAUDE_CONFIG_DIR"
+	}
+}
+
+// Env returns os.Environ() with the profile's config dir set (or removed
+// for the default profile, so the tool uses its own default).
 func (p Profile) Env() []string {
-	var out []string
+	key := p.DirEnv()
+	out := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
-		if len(kv) >= 18 && kv[:18] == "CLAUDE_CONFIG_DIR=" {
+		if key != "" && strings.HasPrefix(kv, key+"=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	if p.Dir != "" {
-		out = append(out, "CLAUDE_CONFIG_DIR="+p.Dir)
+	if key != "" && p.Dir != "" {
+		out = append(out, key+"="+p.Dir)
 	}
 	return out
 }
@@ -120,10 +225,54 @@ func Load() (*Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", configPath(), err)
 	}
+	c.fillDefaults()
+	return &c, nil
+}
+
+func (c *Config) fillDefaults() {
 	if c.ClaudeBin == "" {
 		c.ClaudeBin = "claude"
 	}
-	return &c, nil
+	if c.CodexBin == "" {
+		c.CodexBin = "codex"
+	}
+	if c.OpencodeBin == "" {
+		c.OpencodeBin = "opencode"
+	}
+}
+
+// Bin is the executable for a profile's provider.
+func (c *Config) Bin(p Profile) string {
+	c.fillDefaults()
+	switch p.Kind() {
+	case Codex:
+		return c.CodexBin
+	case Opencode:
+		return c.OpencodeBin
+	default:
+		return c.ClaudeBin
+	}
+}
+
+// FallbackWait is how long to wait out a limit with no reset time.
+func (c *Config) FallbackWait() time.Duration {
+	if c.QuotaFallback != "" {
+		if d, err := time.ParseDuration(c.QuotaFallback); err == nil && d > 0 {
+			return d
+		}
+	}
+	return time.Hour
+}
+
+// ProfilesOf returns the profiles belonging to one provider, in order.
+func (c *Config) ProfilesOf(kind string) []Profile {
+	var out []Profile
+	for _, p := range c.Profiles {
+		if p.Kind() == kind {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Save writes config.json.
@@ -131,10 +280,22 @@ func (c *Config) Save() error {
 	return writeJSON(configPath(), c)
 }
 
-// Find returns the profile with this name.
+// Find returns the profile with this name. A name may be given as
+// "codex/work" to pick one provider's profile when names repeat.
 func (c *Config) Find(name string) (Profile, bool) {
 	for _, p := range c.Profiles {
-		if p.Name == name {
+		if p.Name == name || p.Label() == name {
+			return p, true
+		}
+	}
+	return Profile{}, false
+}
+
+// FindIn returns the profile with this name belonging to one provider.
+func (c *Config) FindIn(kind, name string) (Profile, bool) {
+	name = strings.TrimPrefix(name, kind+"/")
+	for _, p := range c.Profiles {
+		if p.Kind() == kind && p.Name == name {
 			return p, true
 		}
 	}
