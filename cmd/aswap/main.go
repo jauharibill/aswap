@@ -850,6 +850,9 @@ func cmdSet(cfg *config.Config, args []string) (int, error) {
 		return 1, err
 	}
 	fmt.Printf("aswap set %s: %s\n  %s\n", res.Agent, res.Path, res.Note)
+	if r := proxy.NewResolver(cfg.Providers); len(r.Aliases()) == 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", r.NoKeyMessage())
+	}
 	return 0, nil
 }
 

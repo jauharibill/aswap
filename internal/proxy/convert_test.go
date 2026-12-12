@@ -344,3 +344,30 @@ func TestDefaultModelFallsBackToFirstLiteralPattern(t *testing.T) {
 		t.Fatalf("model = %q", targets[0].Model)
 	}
 }
+
+func TestNoKeyMessageNamesEnvironmentVariables(t *testing.T) {
+	r := NewResolver(nil)
+	msg := r.NoKeyMessage()
+	for _, want := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY", "restart aswap serve"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message %q missing %q", msg, want)
+		}
+	}
+}
+
+func TestRoundRobinWithoutKeysSaysSo(t *testing.T) {
+	t.Setenv("EMPTY_KEY", "")
+	s := NewServer([]config.Provider{
+		{Name: "a", Type: "openai", BaseURL: "https://a.test/v1", APIKeyEnv: "EMPTY_KEY", DefaultModel: "a-1"},
+	}, nil)
+	_, _, err := s.plan(DefaultAlias)
+	if err == nil || !strings.Contains(err.Error(), "no provider with a key") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, _, err := s.plan(""); err == nil || !strings.Contains(err.Error(), "no provider with a key") {
+		t.Fatalf("empty model err = %v", err)
+	}
+	if _, _, err := s.plan("typo-model"); err == nil || !strings.Contains(err.Error(), "no provider is configured") {
+		t.Fatalf("unknown model err = %v", err)
+	}
+}

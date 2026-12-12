@@ -315,6 +315,9 @@ func (s *Server) plan(name string) ([]Target, string, error) {
 	if name == "" {
 		name = DefaultAlias
 	}
+	if _, ok := s.Resolver.AliasTargets(name); !ok && isDefaultAlias(name) {
+		return nil, name, errors.New(s.Resolver.NoKeyMessage())
+	}
 	if _, ok := s.Resolver.AliasTargets(name); ok {
 		targets, err := s.Resolver.ResolveAlias(name)
 		if err != nil {
@@ -340,6 +343,9 @@ func (s *Server) resolveFirst(name string) (config.Provider, string, error) {
 	if name == "" {
 		name = DefaultAlias
 	}
+	if _, ok := s.Resolver.AliasTargets(name); !ok && isDefaultAlias(name) {
+		return config.Provider{}, "", errors.New(s.Resolver.NoKeyMessage())
+	}
 	if _, ok := s.Resolver.AliasTargets(name); ok {
 		targets, err := s.Resolver.ResolveAlias(name)
 		if err != nil {
@@ -348,6 +354,10 @@ func (s *Server) resolveFirst(name string) (config.Provider, string, error) {
 		return targets[0].Provider, targets[0].Model, nil
 	}
 	return s.Resolver.Resolve(name)
+}
+
+func isDefaultAlias(name string) bool {
+	return name == DefaultAlias || name == "auto" || name == "default"
 }
 
 func (s *Server) aliasCounter(name string) *atomic.Uint64 {
@@ -608,7 +618,11 @@ func (s *Server) Summary() string {
 		}
 		fmt.Fprintf(&b, "  %-10s %-9s %-55s %s\n", p.Name, p.Dialect(), p.BaseURL, status)
 	}
-	if names := s.Resolver.Aliases(); len(names) > 0 {
+	names := s.Resolver.Aliases()
+	if len(names) == 0 {
+		fmt.Fprintf(&b, "\nWarning: %s\n", s.Resolver.NoKeyMessage())
+	}
+	if len(names) > 0 {
 		b.WriteString("\nAliases (next target per request, falls through on failure):\n")
 		for _, name := range names {
 			targets, _ := s.Resolver.AliasTargets(name)

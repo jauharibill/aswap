@@ -203,6 +203,32 @@ func (r *Resolver) AliasTargets(name string) ([]string, bool) {
 	return r.aliasList(name)
 }
 
+// NoKeyMessage explains why the implicit round-robin alias has no
+// target: no provider has a key.
+func (r *Resolver) NoKeyMessage() string {
+	var hints []string
+	seen := map[string]bool{}
+	for _, p := range r.providers {
+		if len(p.Keys()) > 0 {
+			continue
+		}
+		hint := p.APIKeyEnv
+		if len(p.APIKeyEnvs) > 0 {
+			hint = p.APIKeyEnvs[0]
+		}
+		if hint == "" || seen[hint] {
+			continue
+		}
+		seen[hint] = true
+		hints = append(hints, hint)
+	}
+	sort.Strings(hints)
+	if len(hints) == 0 {
+		return "round-robin has no provider with a key: add api_key or api_key_env under \"providers\" in aswap's config.json, then restart aswap serve"
+	}
+	return fmt.Sprintf("round-robin has no provider with a key: export %s (or add api_key under \"providers\" in aswap's config.json), then restart aswap serve", strings.Join(hints, ", "))
+}
+
 // ResolveAlias expands an alias into resolved targets, skipping targets
 // that name an unknown provider or another alias.
 func (r *Resolver) ResolveAlias(name string) ([]Target, error) {
