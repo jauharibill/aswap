@@ -49,6 +49,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap env <name>           print the export line to use a profile by hand
   aswap remove <name>        drop a profile from the list (its folder is kept)
   aswap version              print the version and check for a newer release
+  aswap update [--check]     install the newest release the way aswap was installed
+                             (Homebrew, go install or release binary); --check only checks
 
 A profile of another tool is written "codex/work" where a name is ambiguous.
 For OpenCode, add an account that "opencode auth list" already shows:
@@ -82,6 +84,8 @@ func dispatch(cmd string, args []string) (int, error) {
 		return 0, cmdInit()
 	case "version", "--version", "-v":
 		return 0, cmdVersion()
+	case "update", "upgrade", "self-update":
+		return cmdUpdate(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0, nil
@@ -145,6 +149,49 @@ func cmdVersion() error {
 		fmt.Println("up to date (latest release:", s.Latest+")")
 	}
 	return nil
+}
+
+func cmdUpdate(args []string) (int, error) {
+	checkOnly := false
+	for _, a := range args {
+		switch a {
+		case "--check", "-n":
+			checkOnly = true
+		default:
+			return 2, fmt.Errorf("usage: aswap update [--check]")
+		}
+	}
+	cur := update.Current()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	s, err := update.Check(ctx)
+	if err != nil {
+		return 1, fmt.Errorf("could not check for a newer release: %w", err)
+	}
+	if !update.Newer(cur, s.Latest) {
+		if cur == "dev" {
+			fmt.Printf("This is a local build; the latest release is %s.\n", s.Latest)
+		} else {
+			fmt.Printf("aswap %s is up to date (latest release: %s).\n", cur, s.Latest)
+		}
+		return 0, nil
+	}
+	plan := update.Detect()
+	if plan.Method == update.Unknown {
+		fmt.Printf("aswap %s is available (you have %s).\n", s.Latest, cur)
+		return 1, errors.New(plan.Reason)
+	}
+	fmt.Printf("aswap %s is available (you have %s).\nInstalled with %s: %s\n", s.Latest, cur, plan.Method, plan.Command(s.Latest))
+	if checkOnly {
+		fmt.Println("Run `aswap update` to install it.")
+		return 0, nil
+	}
+	res, err := update.Install(ctx, plan, s.Latest)
+	if err != nil {
+		return 1, err
+	}
+	fmt.Printf("Updated to %s (%s).\n", res.Version, res.Exe)
+	return 0, nil
 }
 
 func runFlags(args []string) (run.Options, []string, error) {

@@ -1,8 +1,16 @@
 package update
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -137,19 +145,114 @@ func TestUpToDateIsQuiet(t *testing.T) {
 	}
 }
 
-func TestHowToUpdate(t *testing.T) {
-	for _, c := range []struct {
-		exe  string
-		goi  bool
-		want string
-	}{
-		{"/opt/homebrew/Cellar/aswap/0.2.0/bin/aswap", false, "brew upgrade jauharibill/tap/aswap"},
-		{"/usr/local/Cellar/aswap/0.2.0/bin/aswap", true, "brew upgrade"},
-		{"/home/me/go/bin/aswap", true, "go install github.com/jauharibill/aswap/cmd/aswap@v0.3.0"},
-		{"/usr/local/bin/aswap", false, "releases/latest"},
-	} {
-		if got := howToUpdate(c.exe, c.goi, "v0.3.0"); !strings.Contains(got, c.want) {
-			t.Errorf("howToUpdate(%q, %v) = %q", c.exe, c.goi, got)
+
+func TestDetect(t *testing.T) {
+	dir := t.TempDir()
+	look := func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	none := func(string) (string, error) { return "", errors.New("not found") }
+
+	p := detect("/no/such/prefix/Cellar/aswap/0.2.0/bin/aswap", "v0.2.0", "", look)
+	if p.Method != Homebrew || p.Tool != "/usr/bin/brew" {
+		t.Errorf("homebrew: %+v", p)
+	}
+	if p := detect("/no/such/prefix/Cellar/aswap/0.2.0/bin/aswap", "", "", none); p.Method != Unknown {
+		t.Errorf("homebrew without brew: %+v", p)
+	}
+	if p := detect(filepath.Join(dir, "aswap"), "v0.2.0", "", look); p.Method != Binary {
+		t.Errorf("release binary: %+v", p)
+	}
+	if p := detect("/no/such/dir/aswap", "v0.2.0", "", look); p.Method != Unknown || !strings.Contains(p.Reason, "cannot write") {
+		t.Errorf("unwritable: %+v", p)
+	}
+	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.0", look); p.Method != GoInstall || p.Tool != "/usr/bin/go" {
+		t.Errorf("go install: %+v", p)
+	}
+	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.1-0.20261212-abc+dirty", look); p.Method != Unknown {
+		t.Errorf("dirty build: %+v", p)
+	}
+	if p := detect(filepath.Join(dir, "aswap"), "", "(devel)", look); p.Method != Unknown {
+		t.Errorf("devel: %+v", p)
+	}
+}
+
+// fakeRelease serves checksums.txt and an archive holding script as "aswap".
+func fakeRelease(t *testing.T, tag, script string, corrupt bool) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	dirName := strings.TrimSuffix(AssetName(tag), ".tar.gz")
+	tw.WriteHeader(&tar.Header{Name: dirName + "/LICENSE", Mode: 0o644, Size: 3, Typeflag: tar.TypeReg})
+	tw.Write([]byte("MIT"))
+	tw.WriteHeader(&tar.Header{Name: dirName + "/aswap", Mode: 0o755, Size: int64(len(script)), Typeflag: tar.TypeReg})
+	tw.Write([]byte(script))
+	tw.Close()
+	gz.Close()
+	arch := buf.Bytes()
+	sum := sha256.Sum256(arch)
+	if corrupt {
+		sum[0] ^= 0xff
+	}
+	sums := hex.EncodeToString(sum[:]) + "  " + AssetName(tag) + "\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + tag + "/checksums.txt":
+			w.Write([]byte(sums))
+		case "/" + tag + "/" + AssetName(tag):
+			w.Write(arch)
+		default:
+			http.NotFound(w, r)
 		}
+	}))
+	t.Cleanup(srv.Close)
+	old := DownloadBase
+	DownloadBase = srv.URL + "/"
+	t.Cleanup(func() { DownloadBase = old })
+}
+
+func TestInstallBinary(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "aswap")
+	os.WriteFile(exe, []byte("old"), 0o755)
+	fakeRelease(t, "v0.3.0", "#!/bin/sh\necho aswap v0.3.0\n", false)
+	res, err := Install(context.Background(), Plan{Method: Binary, Exe: exe}, "v0.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "v0.3.0" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if fi, _ := os.Stat(exe); fi.Mode().Perm() != 0o755 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), ".aswap-new-*")); len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
+	}
+}
+
+func TestInstallBinaryBadChecksum(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "aswap")
+	os.WriteFile(exe, []byte("old"), 0o755)
+	fakeRelease(t, "v0.3.0", "#!/bin/sh\necho aswap v0.3.0\n", true)
+	_, err := Install(context.Background(), Plan{Method: Binary, Exe: exe}, "v0.3.0")
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("want checksum error, got %v", err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "old" {
+		t.Error("binary replaced despite a bad checksum")
+	}
+}
+
+func TestInstallBinaryWrongVersion(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "aswap")
+	fakeRelease(t, "v0.3.0", "#!/bin/sh\necho aswap v0.2.0\n", false)
+	if _, err := Install(context.Background(), Plan{Method: Binary, Exe: exe}, "v0.3.0"); err == nil {
+		t.Fatal("want an error when the new binary reports an older version")
+	}
+}
+
+func TestInstallUnknown(t *testing.T) {
+	_, err := Install(context.Background(), Plan{Reason: "this is a local build"}, "v0.3.0")
+	if err == nil || err.Error() != "this is a local build" {
+		t.Fatal(err)
 	}
 }

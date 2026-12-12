@@ -47,15 +47,6 @@ func Current() string {
 	return "dev"
 }
 
-// viaGoInstall reports whether this binary came from `go install …@version`.
-func viaGoInstall() bool {
-	if ldVersion != "" {
-		return false
-	}
-	bi, ok := debug.ReadBuildInfo()
-	return ok && bi.Main.Version != "" && bi.Main.Version != "(devel)"
-}
-
 // State is the cached result of the last check.
 type State struct {
 	Latest    string    `json:"latest"`
@@ -174,19 +165,11 @@ const TapFormula = "jauharibill/tap/aswap"
 
 // Notice is the message shown when latest is newer than the running build.
 func Notice(latest string) string {
-	exe, _ := os.Executable()
-	return fmt.Sprintf("[aswap] update available: %s → %s (%s)", Current(), latest, howToUpdate(exe, viaGoInstall(), latest))
-}
-
-// howToUpdate says how to get latest, given how this binary was installed.
-func howToUpdate(exe string, goInstall bool, latest string) string {
-	switch {
-	case strings.Contains(filepath.ToSlash(exe), "/Cellar/aswap/"):
-		return "run: brew upgrade " + TapFormula
-	case goInstall:
-		return "run: go install github.com/" + Repo + "/cmd/aswap@" + latest
+	how := "run: aswap update"
+	if p := Detect(); p.Method == Unknown {
+		how = p.Reason
 	}
-	return "download it from https://github.com/" + Repo + "/releases/latest"
+	return fmt.Sprintf("[aswap] update available: %s → %s (%s)", Current(), latest, how)
 }
 
 // Enabled reports whether update checks are on: they are unless
