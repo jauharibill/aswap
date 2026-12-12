@@ -55,8 +55,24 @@ automatically after a switch.
 - If Claude Code rewrites `settings.json` in a profile instead of writing
   through the link, `aswap sync` moves that copy aside (`*.aswap-bak-*`) and relinks.
 
+## Install
+
+Download an archive for your OS from
+[Releases](https://github.com/jauharibill/aswap/releases), or:
+
+```sh
+go install github.com/jauharibill/aswap/cmd/aswap@latest
+```
+
+Needs Claude Code (`claude`) on your PATH. Tested on macOS.
+
 ## Build
 
 ```sh
 go test ./... && go install ./cmd/aswap
+sh scripts/release.sh v0.1.0   # archives + checksums in dist/
 ```
+
+## License
+
+MIT

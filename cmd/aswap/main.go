@@ -20,6 +20,9 @@ import (
 	"github.com/jauharibill/aswap/internal/run"
 )
 
+// version is set at release build time (-ldflags "-X main.version=vX.Y.Z").
+var version = "dev"
+
 const usage = `aswap — run Claude Code across your own Claude accounts
 
   aswap init                 set up ~/.aswap with your current login as profile "main"
@@ -33,6 +36,7 @@ const usage = `aswap — run Claude Code across your own Claude accounts
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
   aswap remove <name>        drop a profile from the list (its folder is kept)
+  aswap version              print the version
 
 Tip: alias claude='aswap run'
 `
@@ -56,6 +60,9 @@ func dispatch(cmd string, args []string) (int, error) {
 	switch cmd {
 	case "init":
 		return 0, cmdInit()
+	case "version", "--version", "-v":
+		fmt.Println("aswap", version)
+		return 0, nil
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0, nil
