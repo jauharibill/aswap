@@ -143,6 +143,18 @@ aswap serve --daemon
 The key is kept in `providers` in `~/.aswap/config.json`, readable only by
 you. Keys sent by a client are never forwarded upstream.
 
+A provider is only part of `round-robin` once it names a model. Let aswap
+ask the upstream and pick from the list instead of typing names:
+
+```sh
+aswap provider models aihubmix     # print what the key can call
+aswap provider add aihubmix --pick # choose the default and the routed models
+```
+
+`--pick` fills `--default-model` (the model `round-robin` asks this provider
+for) and `--models` (the names an explicit `aihubmix/<model>` request may
+use).
+
 ## FAQ
 
 **How do I keep working when Claude Code says "You've hit your 5-hour limit"?**

@@ -61,6 +61,7 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              goes back to its own default model
   aswap provider add <name> --url URL --key KEY [--models LIST]
                              keep an API key for aswap serve in aswap's config
+  aswap provider models <name>  model names that provider serves
   aswap provider list        upstreams the proxy would call, and their keys
   aswap provider remove <name>
                              drop a provider you added

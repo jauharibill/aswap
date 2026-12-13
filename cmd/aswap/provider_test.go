@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,4 +209,155 @@ func captureStdout(t *testing.T, fn func()) string {
 	w.Close()
 	os.Stdout = old
 	return <-done
+}
+
+func TestParsePicks(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []int
+	}{
+		{"3", []int{3}},
+		{"3, 1", []int{3, 1}},
+		{"3,3", []int{3}},
+		{"2-4", []int{2, 3, 4}},
+		{"1,3-4,2", []int{1, 3, 4, 2}},
+		{"", nil},
+		{"*", []int{1, 2, 3, 4}},
+	}
+	for _, c := range cases {
+		got, err := parsePicks(c.in, 4)
+		if err != nil {
+			t.Fatalf("%q: %v", c.in, err)
+		}
+		if len(got) != len(c.want) {
+			t.Fatalf("%q = %v, want %v", c.in, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("%q = %v, want %v", c.in, got, c.want)
+			}
+		}
+	}
+	for _, bad := range []string{"0", "5", "4-2", "x", "1-", "1,,x"} {
+		if _, err := parsePicks(bad, 4); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}
+
+func TestPickModelsFillsDefaultAndModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"alpha-1"},{"id":"beta-2"},{"id":"gamma-3"}]}`))
+	}))
+	defer srv.Close()
+
+	p := config.Provider{Name: "mine", BaseURL: srv.URL, APIKey: "sk"}
+	var out strings.Builder
+	if err := pickModels(&p, strings.NewReader("2\n1,3\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if p.DefaultModel != "beta-2" {
+		t.Fatalf("default = %q", p.DefaultModel)
+	}
+	if strings.Join(p.Models, ",") != "alpha-1,gamma-3" {
+		t.Fatalf("models = %v", p.Models)
+	}
+	if !strings.Contains(out.String(), "3 model(s)") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+
+	// An empty answer to the second question keeps only the default.
+	p = config.Provider{Name: "mine", BaseURL: srv.URL, APIKey: "sk"}
+	if err := pickModels(&p, strings.NewReader("1\n"), &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.Models, ",") != "alpha-1" {
+		t.Fatalf("models = %v", p.Models)
+	}
+}
+
+func TestPickModelsRefusesWhatItCannotUse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"a"},{"id":"b"}]}`))
+	}))
+	defer srv.Close()
+
+	p := config.Provider{Name: "mine", BaseURL: srv.URL, APIKey: "sk"}
+	if err := pickModels(&p, strings.NewReader("9\n"), &strings.Builder{}); err == nil {
+		t.Fatal("an out-of-range choice should fail")
+	}
+	if err := pickModels(&p, strings.NewReader("1,2\n"), &strings.Builder{}); err == nil {
+		t.Fatal("the default model must be one number")
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer empty.Close()
+	if err := pickModels(&config.Provider{Name: "e", BaseURL: empty.URL, APIKey: "k"}, strings.NewReader(""), &strings.Builder{}); err == nil {
+		t.Fatal("an empty model list should fail instead of asking")
+	}
+}
+
+func TestProviderAddPickChoosesFromTheUpstream(t *testing.T) {
+	providerTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"one-1"},{"id":"two-2"}]}`))
+	}))
+	defer srv.Close()
+
+	// `--pick` reads answers from stdin, like a person typing them.
+	old := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = r
+	if _, err := w.WriteString("2\n*\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	defer func() { os.Stdin = old; r.Close() }()
+
+	cfg := &config.Config{}
+	captureStdout(t, func() {
+		if rc, err := cmdProvider(cfg, []string{"add", "picked",
+			"--url", srv.URL, "--key", "sk-pick", "--pick"}); rc != 0 || err != nil {
+			t.Fatalf("rc=%d err=%v", rc, err)
+		}
+	})
+	got := reloadConfig(t)
+	if len(got.Providers) != 1 {
+		t.Fatalf("providers = %+v", got.Providers)
+	}
+	p := got.Providers[0]
+	if p.DefaultModel != "two-2" || strings.Join(p.Models, ",") != "one-1,two-2" {
+		t.Fatalf("provider = %+v", p)
+	}
+}
+
+func TestProviderModelsPrintsTheList(t *testing.T) {
+	providerTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"beta"},{"id":"alpha"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{Providers: []config.Provider{{
+		Name: "mine", BaseURL: srv.URL, APIKey: "sk-mine",
+	}}}
+	out := captureStdout(t, func() {
+		if rc, err := cmdProvider(cfg, []string{"models", "mine"}); rc != 0 || err != nil {
+			t.Fatalf("rc=%d err=%v", rc, err)
+		}
+	})
+	if strings.Fields(out)[0] != "alpha" || !strings.Contains(out, "beta") {
+		t.Fatalf("output:\n%s", out)
+	}
+
+	if rc, err := cmdProvider(cfg, []string{"models"}); err == nil || rc == 0 {
+		t.Fatalf("rc=%d err=%v, want a refusal", rc, err)
+	}
+	if rc, err := cmdProvider(cfg, []string{"models", "missing"}); err == nil || rc == 0 {
+		t.Fatalf("rc=%d err=%v, want a refusal", rc, err)
+	}
 }

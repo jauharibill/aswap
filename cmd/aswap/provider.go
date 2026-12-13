@@ -1,17 +1,23 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/jauharibill/aswap/internal/config"
 	"github.com/jauharibill/aswap/internal/proxy"
 )
 
 const providerUsage = `usage: aswap provider add <name> --url URL --key KEY [options]
+       aswap provider models <name>
        aswap provider list
        aswap provider remove <name>
 
@@ -31,12 +37,16 @@ Options for add:
   --type DIALECT      openai (default) or anthropic
   --models LIST       comma-separated globs routed here, e.g. "gemini-*"
   --default-model M   model this provider serves for the round-robin alias
+  --pick              ask the upstream for its model list and choose from it
+                      (fills --default-model and --models)
   --header "K: V"     extra request header (repeatable)
 
 Examples:
   aswap provider add aihubmix --url https://aihubmix.com/v1 --key sk-… \
       --models "gemini-*" --default-model gemini-3-pro
   aswap provider add openai --key sk-…        # store the key for a built-in
+  aswap provider add sumopod --url https://ai.sumopod.com --key sk-… --pick
+  aswap provider models sumopod               # just list what it serves
   aswap provider list
   aswap provider remove aihubmix`
 
@@ -49,6 +59,8 @@ func cmdProvider(cfg *config.Config, args []string) (int, error) {
 	switch args[0] {
 	case "add", "set":
 		return providerUpsert(cfg, args[1:])
+	case "models", "model", "ls-models":
+		return providerModels(cfg, args[1:])
 	case "list", "ls":
 		providerList(cfg)
 		return 0, nil
@@ -66,6 +78,7 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 	p := config.Provider{}
 	existed := false
 	setType := false
+	pick := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		var err error
@@ -89,6 +102,8 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 			}
 		case a == "--default-model" || strings.HasPrefix(a, "--default-model="):
 			p.DefaultModel, err = flagValue(a, args, &i)
+		case a == "--pick":
+			pick = true
 		case a == "--header" || strings.HasPrefix(a, "--header="):
 			var h string
 			if h, err = flagValue(a, args, &i); err == nil {
@@ -115,6 +130,7 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 	if err := validProviderName(name); err != nil {
 		return 2, err
 	}
+	mergedAt := -1
 	if setType {
 		p.Type = strings.ToLower(p.Type)
 		if p.Type != "" && p.Type != config.APIOpenAI && p.Type != config.APIAnthropic {
@@ -156,13 +172,12 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 			}
 			merged.Headers[k] = v
 		}
-		cfg.Providers[i] = merged
 		p, existed = merged, true
+		mergedAt = i
 		break
 	}
 	if !existed {
 		p.Name = name
-		cfg.Providers = append(cfg.Providers, p)
 	}
 
 	_, isBuiltin := builtinProvider(name)
@@ -173,6 +188,16 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 		if p.APIKey == "" && len(p.APIKeyEnvs) == 0 {
 			return 2, fmt.Errorf("a new provider needs --key (or --key-env) so it can be called")
 		}
+	}
+	if pick {
+		if err := pickModels(&p, os.Stdin, os.Stdout); err != nil {
+			return 1, err
+		}
+	}
+	if existed {
+		cfg.Providers[mergedAt] = p
+	} else {
+		cfg.Providers = append(cfg.Providers, p)
 	}
 	if err := cfg.Save(); err != nil {
 		return 1, err
@@ -377,4 +402,149 @@ func runningDaemon() bool {
 
 func configPathForDisplay() string {
 	return shortenHomePath(config.Home() + "/config.json")
+}
+
+// providerModels prints what an upstream says it serves, so the names
+// can be pasted into --models or --default-model.
+func providerModels(cfg *config.Config, args []string) (int, error) {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return 2, fmt.Errorf("list the models of which provider?\n%s", providerUsage)
+	}
+	name := args[0]
+	var found config.Provider
+	for _, p := range proxy.MergeProviders(cfg.Providers) {
+		if p.Name == name {
+			found = p
+		}
+	}
+	if found.Name == "" {
+		return 2, fmt.Errorf("no provider named %q\n%s", name, providerUsage)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	models, err := proxy.ListModels(ctx, found, nil)
+	if err != nil {
+		return 1, err
+	}
+	if len(models) == 0 {
+		fmt.Printf("%s listed no models\n", name)
+		return 0, nil
+	}
+	for _, m := range models {
+		fmt.Println(m)
+	}
+	fmt.Fprintf(os.Stderr, "\n%d model(s). Choose one for round-robin without typing it:\n  aswap provider add %s --pick\n",
+		len(models), name)
+	return 0, nil
+}
+
+// pickModels asks the upstream for its model list and reads the answer
+// from in, so `aswap provider add … --pick` needs no model names typed
+// by hand.
+func pickModels(p *config.Provider, in io.Reader, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	models, err := proxy.ListModels(ctx, *p, nil)
+	if err != nil {
+		return err
+	}
+	if len(models) == 0 {
+		return fmt.Errorf("%s listed no models at /v1/models, so there is nothing to pick; pass --default-model", p.Name)
+	}
+	fmt.Fprintf(out, "\n%s serves %d model(s):\n", p.Name, len(models))
+	for i, m := range models {
+		fmt.Fprintf(out, "  %3d) %s\n", i+1, m)
+	}
+	br := bufio.NewReader(in)
+	answer, err := readAnswer(br, out, "\ndefault model for round-robin (number): ")
+	if err != nil {
+		return err
+	}
+	picks, err := parsePicks(answer, len(models))
+	if err != nil {
+		return err
+	}
+	if len(picks) != 1 {
+		return errors.New("the default model needs one number, e.g. 3")
+	}
+	def := models[picks[0]-1]
+	answer, err = readAnswer(br, out, "models to answer by name (numbers, a-b, * for all; empty = just that one): ")
+	if err != nil {
+		return err
+	}
+	picks, err = parsePicks(answer, len(models))
+	if err != nil {
+		return err
+	}
+	p.DefaultModel = def
+	if len(picks) == 0 {
+		p.Models = []string{def}
+		return nil
+	}
+	p.Models = nil
+	for _, i := range picks {
+		p.Models = append(p.Models, models[i-1])
+	}
+	return nil
+}
+
+// readAnswer shows prompt and reads one line. A last line without a
+// newline (a pipe) is still an answer, and EOF counts as empty.
+func readAnswer(br *bufio.Reader, out io.Writer, prompt string) (string, error) {
+	fmt.Fprint(out, prompt)
+	line, err := br.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+// parsePicks turns "1,3-5,*" into 1-based numbers, without duplicates
+// and in the order given. An empty answer picks nothing.
+func parsePicks(s string, n int) ([]int, error) {
+	var out []int
+	seen := map[int]bool{}
+	add := func(i int) error {
+		if i < 1 || i > n {
+			return fmt.Errorf("%d is not between 1 and %d", i, n)
+		}
+		if !seen[i] {
+			seen[i] = true
+			out = append(out, i)
+		}
+		return nil
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case part == "":
+			continue
+		case part == "*":
+			for i := 1; i <= n; i++ {
+				_ = add(i)
+			}
+		default:
+			if lo, hi, ok := strings.Cut(part, "-"); ok {
+				from, err1 := strconv.Atoi(strings.TrimSpace(lo))
+				to, err2 := strconv.Atoi(strings.TrimSpace(hi))
+				if err1 != nil || err2 != nil || from > to {
+					return nil, fmt.Errorf("%q is not a range like 3-7", part)
+				}
+				for i := from; i <= to; i++ {
+					if err := add(i); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+			i, err := strconv.Atoi(part)
+			if err != nil {
+				return nil, fmt.Errorf("%q is not a number, a range like 3-7, or *", part)
+			}
+			if err := add(i); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
