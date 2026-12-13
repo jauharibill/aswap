@@ -232,6 +232,86 @@ wait $sleeper
 	}
 }
 
+// The user can move the conversation to another session id (/clear,
+// /resume). The limit is still this account's limit, so the run has to
+// switch accounts and continue the session that hit it.
+func TestClaudeSwitchesWhenTheLimitLandsInAResumedSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	mainClaude := filepath.Join(home, "main-claude")
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", mainClaude)
+	t.Setenv("ASWAP_MAIN_CLAUDE_JSON", filepath.Join(home, "main.claude.json"))
+	if err := os.MkdirAll(filepath.Join(mainClaude, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "main.claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	log := filepath.Join(home, "claude.log")
+	// The stand-in starts under the id aswap passed, then records the
+	// limit under a different id — the shape /resume leaves behind.
+	writeScript(t, filepath.Join(home, "claude"), `
+echo "ARGS:$* DIR=$CLAUDE_CONFIG_DIR" >> `+log+`
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","email":"t@example.com","subscriptionType":"max"}'; exit 0 ;;
+esac
+case "$*" in
+  *--resume*) exit 0 ;;
+esac
+id=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--session-id" ]; then id="$2"; fi
+  shift
+done
+slug=$(printf '%s' "$PWD" | sed 's/[^a-zA-Z0-9]/-/g')
+dir="$CLAUDE_CONFIG_DIR/projects/$slug"
+mkdir -p "$dir"
+moved="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+printf '{"type":"session-owner","accountUuid":"acct-1","sessionId":"%s"}\n' "$id" > "$dir/$id.jsonl"
+printf '{"type":"session-owner","accountUuid":"acct-1","sessionId":"%s"}\n' "$moved" > "$dir/$moved.jsonl"
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"type":"assistant","sessionId":"%s","timestamp":"%s","isApiErrorMessage":true,"apiError":"usage_limit_reached","quotaLimits":{"resetsAt":%s,"rateLimitType":"five_hour"},"apiErrorParams":{"plan_limit_line":"You have hit your 5-hour limit"}}\n' \
+  "$moved" "$now" "$(( $(date +%s) + 7200 ))" >> "$dir/$moved.jsonl"
+trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+sleep 30 &
+sleeper=$!
+wait $sleeper
+`)
+	cfg := &config.Config{
+		AutoSwitch: true,
+		ClaudeBin:  filepath.Join(home, "claude"),
+		Profiles: []config.Profile{
+			{Name: "main", Dir: filepath.Join(home, "claude-a")},
+			{Name: "work", Dir: filepath.Join(home, "claude-b")},
+		},
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		if _, err := run.Run(cfg, run.Options{}, []string{"--model", "opus"}); err != nil {
+			t.Error(err)
+		}
+		done <- 0
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("aswap did not switch accounts after the limit")
+	}
+
+	lines := runLog(t, log)
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "DIR="+filepath.Join(home, "claude-b")) {
+		t.Errorf("the run should move to the second profile: %s", last)
+	}
+	if !strings.Contains(last, "--resume aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") {
+		t.Errorf("it should continue the session that hit the limit: %s", last)
+	}
+}
+
 func TestOpencodeSwitchesAccountAndResumesTheSameSession(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/sqlite3"); err != nil {
 		if _, err := os.Stat("/opt/homebrew/bin/sqlite3"); err != nil {

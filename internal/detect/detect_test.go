@@ -113,3 +113,96 @@ func TestWatcherNoSession(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// transcript writes a session file with the owner record Claude Code
+// puts at its top, so the watcher can tell which account it belongs to.
+func transcript(t *testing.T, dir, name, account, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name+".jsonl")
+	head := `{"type":"session-owner","accountUuid":"` + account + `","sessionId":"` + name + `"}` + "\n"
+	if err := os.WriteFile(path, []byte(head+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// freshLimit is a limit record written at at, for tests that care about
+// when it happened rather than its fixed text.
+func freshLimit(at time.Time) string {
+	ts := at.UTC().Format("2006-01-02T15:04:05.000Z")
+	return `{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiError":"usage_limit_reached","sessionId":"22222222-3333-4444-5555-666666666666","timestamp":"` + ts +
+		`","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":1797142200,"rateLimitType":"five_hour"},"plan_limit_line":"You've hit your 5-hour limit"}}`
+}
+
+func TestWatcherFollowsAnotherSessionOfTheSameAccount(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now().Add(-time.Minute)
+	transcript(t, dir, "stub", "acct-1", "")
+	w := NewWatcher(dir, "stub", since)
+
+	// The user runs /resume, so the conversation — and the limit — end up
+	// in a different session id that aswap never saw.
+	path := transcript(t, dir, "moved", "acct-1", freshLimit(time.Now())+"\n")
+	got := w.Poll()
+	if len(got) != 1 {
+		t.Fatalf("want the limit from the resumed session, got %+v", got)
+	}
+	if got[0].SessionID != "22222222-3333-4444-5555-666666666666" || got[0].File != path {
+		t.Fatalf("got %+v, want the record's own session (%s)", got[0], path)
+	}
+	if again := w.Poll(); len(again) != 0 {
+		t.Fatalf("reported twice: %+v", again)
+	}
+}
+
+func TestWatcherIgnoresAnotherAccountsSession(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now().Add(-time.Minute)
+	transcript(t, dir, "mine", "acct-1", "")
+	w := NewWatcher(dir, "mine", since)
+	transcript(t, dir, "theirs", "acct-2", freshLimit(time.Now())+"\n")
+	if got := w.Poll(); len(got) != 0 {
+		t.Fatalf("another account's limit reported: %+v", got)
+	}
+}
+
+func TestWatcherIgnoresOldFilesInTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now()
+	transcript(t, dir, "mine", "acct-1", "")
+	w := NewWatcher(dir, "mine", since)
+	path := transcript(t, dir, "old", "acct-1", freshLimit(time.Now())+"\n")
+	old := since.Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Poll(); len(got) != 0 {
+		t.Fatalf("limit from a file that predates the run reported: %+v", got)
+	}
+}
+
+func TestWatcherIgnoresAnOldRecordInANewFile(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now()
+	transcript(t, dir, "mine", "acct-1", "")
+	w := NewWatcher(dir, "mine", since)
+	// A fork copies history, limit record included, into a new file.
+	transcript(t, dir, "forked", "acct-1", limitLine+"\n")
+	if got := w.Poll(); len(got) != 0 {
+		t.Fatalf("copied old record reported: %+v", got)
+	}
+}
+
+func TestWatcherNeedsAnOwnerToFollowTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now().Add(-time.Minute)
+	// No owner record at all: only the watched session counts.
+	if err := os.WriteFile(filepath.Join(dir, "bare.jsonl"), []byte(`{"type":"mode"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(dir, "bare", since)
+	transcript(t, dir, "moved", "acct-1", freshLimit(time.Now())+"\n")
+	if got := w.Poll(); len(got) != 0 {
+		t.Fatalf("followed a folder without knowing the account: %+v", got)
+	}
+}
