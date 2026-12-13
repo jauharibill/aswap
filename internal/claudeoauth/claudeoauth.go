@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -195,39 +196,96 @@ func readCredFile(path string) *credential {
 	return c
 }
 
+// readCredKeychain reads the newest login stored under service. Claude
+// Code can leave more than one item under the same service name (an old
+// login with no account, and the current one), and `security` answers
+// with whichever it finds first, so every account is tried and the one
+// that expires last wins.
 func readCredKeychain(service string) *credential {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
-	out, err := exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
-	if err != nil {
+	var best *credential
+	tried := map[string]bool{}
+	for _, account := range []string{userName(), ""} {
+		// An item stored with this user's account wins; the unqualified
+		// lookup is only the fallback for older installs.
+		if account == "" && best != nil {
+			continue
+		}
+		if tried[account] {
+			continue
+		}
+		tried[account] = true
+		args := []string{"find-generic-password", "-s", service}
+		if account != "" {
+			args = append(args, "-a", account)
+		}
+		out, err := exec.Command("security", append(args, "-w")...).Output()
+		if err != nil {
+			continue
+		}
+		c := parseCred(out)
+		if c == nil {
+			continue
+		}
+		c.service = service
+		c.account = account
+		best = newest(best, c)
+	}
+	if best == nil {
 		return nil
 	}
-	c := parseCred(out)
-	if c == nil {
-		return nil
+	if best.account == "" {
+		best.account = keychainAccount(service)
 	}
-	c.service = service
-	c.account = keychainAccount(service)
-	return c
+	return best
 }
 
+// newest picks the login that stays valid longest, so a stale item left
+// behind by an older Claude Code does not shadow the current one.
+func newest(a, b *credential) *credential {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	if b.expiresAt > a.expiresAt {
+		return b
+	}
+	return a
+}
+
+// userName is the account a keychain item written by this user carries.
+func userName() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return ""
+}
+
+// keychainAccount is the account of the item `security` finds for
+// service, or "" when the item has none.
 func keychainAccount(service string) string {
 	out, err := exec.Command("security", "find-generic-password", "-s", service).Output()
 	if err != nil {
-		return "unknown"
+		return ""
 	}
 	const marker = `"acct"<blob>="`
 	text := string(out)
 	i := strings.Index(text, marker)
 	if i < 0 {
-		return "unknown"
+		return ""
 	}
 	rest := text[i+len(marker):]
 	if j := strings.Index(rest, `"`); j >= 0 {
 		return rest[:j]
 	}
-	return "unknown"
+	return ""
 }
 
 // Tokens returns live access tokens, refreshing those that are about to
@@ -376,8 +434,11 @@ func (s *Store) persist(c *credential) {
 		return
 	}
 	if c.service != "" && runtime.GOOS == "darwin" {
-		_ = exec.Command("security", "add-generic-password", "-U",
-			"-s", c.service, "-a", c.account, "-w", string(b)).Run()
+		args := []string{"add-generic-password", "-U", "-s", c.service}
+		if c.account != "" {
+			args = append(args, "-a", c.account)
+		}
+		_ = exec.Command("security", append(args, "-w", string(b))...).Run()
 	}
 }
 

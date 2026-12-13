@@ -153,3 +153,20 @@ func TestStatesSkipsADirWithoutLogin(t *testing.T) {
 		t.Fatalf("describe = %q", got)
 	}
 }
+
+func TestNewestPicksTheCurrentLogin(t *testing.T) {
+	stale := &credential{access: "old", expiresAt: time.Date(2026, 11, 14, 22, 20, 0, 0, time.UTC).UnixMilli()}
+	current := &credential{access: "new", expiresAt: time.Date(2026, 12, 13, 16, 8, 0, 0, time.UTC).UnixMilli()}
+	if got := newest(stale, current); got.access != "new" {
+		t.Fatalf("newest = %s, want the login that expires last", got.access)
+	}
+	if got := newest(current, stale); got.access != "new" {
+		t.Fatalf("newest = %s, want the login that expires last", got.access)
+	}
+	if got := newest(nil, current); got != current {
+		t.Fatalf("newest(nil) = %v", got)
+	}
+	if got := newest(stale, nil); got != stale {
+		t.Fatalf("newest(x, nil) = %v", got)
+	}
+}
