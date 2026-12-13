@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jauharibill/aswap/internal/agentset"
+	"github.com/jauharibill/aswap/internal/claudeoauth"
 	"github.com/jauharibill/aswap/internal/config"
 	"github.com/jauharibill/aswap/internal/profile"
 	"github.com/jauharibill/aswap/internal/provider"
@@ -43,7 +44,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap add <name> [--provider claude|codex|opencode]
                              add an account and sign in
   aswap login <name>         sign in (again) on a profile
-  aswap status               accounts, who is signed in, known limits
+  aswap status [--offline]   accounts, who is signed in, whether each
+                             Claude Code token still works, known limits
   aswap run [--profile P] [claude args…]
                              start claude on the first account with usage left;
                              on a usage limit, resume the session on the next one
@@ -114,7 +116,7 @@ func dispatch(cmd string, args []string) (int, error) {
 	case "login":
 		return 0, cmdLogin(cfg, args)
 	case "status", "list", "ls":
-		return 0, cmdStatus(cfg)
+		return 0, cmdStatus(cfg, args)
 	case "run", "claude", "codex", "opencode":
 		opts, rest, err := runFlags(args)
 		if err != nil {
@@ -331,7 +333,7 @@ Only configured credentials are used: API keys from the environment and
 the Claude Code login on this machine ("claude" provider). Credentials
 sent by a client are never forwarded upstream. Point an agent at it with:
 aswap set claude|codex|opencode|pi
-`, addr, tokenLine, addr, token, addr, token, addr, srv.Summary())
+`, addr, tokenLine, addr, token, addr, token, addr, srv.Summary(ctx))
 	return 0, srv.Serve(ctx, addr)
 }
 
@@ -624,7 +626,19 @@ func warnSameAccount(cfg *config.Config, p config.Profile, a profile.Auth) {
 	}
 }
 
-func cmdStatus(cfg *config.Config) error {
+func cmdStatus(cfg *config.Config, args []string) error {
+	offline := false
+	for _, a := range args {
+		switch a {
+		case "--offline", "--no-token-check":
+			offline = true
+		case "-h", "--help":
+			fmt.Println(statusHelp)
+			return nil
+		default:
+			return fmt.Errorf("unknown flag %q", a)
+		}
+	}
 	auths := make([]provider.Auth, len(cfg.Profiles))
 	errs := make([]error, len(cfg.Profiles))
 	var wg sync.WaitGroup
@@ -645,9 +659,10 @@ func cmdStatus(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
+	tokens := tokenStates(cfg, offline)
 	now := time.Now()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "PROFILE\tTOOL\tACCOUNT\tPLAN\tLIMIT\tCONFIG DIR")
+	fmt.Fprintln(tw, "PROFILE\tTOOL\tACCOUNT\tPLAN\tTOKEN\tLIMIT\tCONFIG DIR")
 	for i, p := range cfg.Profiles {
 		acct, plan := "not signed in", "-"
 		if errs[i] != nil {
@@ -663,7 +678,14 @@ func cmdStatus(cfg *config.Config) error {
 		if p.Kind() == config.Opencode {
 			where = p.Integration + "/" + p.Credential
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Kind(), acct, plan, lim, where)
+		tok := "-"
+		if p.Kind() == config.Claude {
+			tok = tokens[p.ConfigDir()]
+			if tok == "" {
+				tok = "not signed in"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Kind(), acct, plan, tok, lim, where)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -671,8 +693,54 @@ func cmdStatus(cfg *config.Config) error {
 	if !cfg.AutoSwitch {
 		fmt.Println("\nauto_switch is off: aswap records limits but does not switch.")
 	}
+	if offline {
+		fmt.Println("\ntoken check skipped (--offline): TOKEN only shows the stored expiry.")
+	}
 	return nil
 }
+
+// tokenStates reads the Claude Code login of every profile and, unless
+// offline, asks the API whether it is still accepted.
+func tokenStates(cfg *config.Config, offline bool) map[string]string {
+	var dirs []string
+	for _, p := range cfg.Profiles {
+		if p.Kind() == config.Claude {
+			dirs = append(dirs, p.ConfigDir())
+		}
+	}
+	out := map[string]string{}
+	if len(dirs) == 0 {
+		return out
+	}
+	store := claudeoauth.NewStore(dirs...)
+	if offline {
+		for _, dir := range dirs {
+			out[dir] = store.SignedIn(dir).Describe()
+		}
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	for _, st := range store.States(ctx) {
+		out[st.Dir] = st.Describe()
+	}
+	return out
+}
+
+const statusHelp = `aswap status [--offline]
+
+  PROFILE     name from ~/.aswap/config.json
+  TOOL        claude, codex or opencode
+  ACCOUNT     who is signed in
+  PLAN        subscription the account is on
+  TOKEN       whether the Claude Code login still works: "valid until
+              15:04" means api.anthropic.com accepted the token, "not
+              valid" names why (expired refresh token, rejected token,
+              no network) and "not signed in" means no login is stored
+  LIMIT       account-wide limit aswap has recorded
+  CONFIG DIR  config directory the tool uses for this profile
+
+--offline skips the API call and only shows the stored expiry.`
 
 func orDefault(s, d string) string {
 	if s == "" {

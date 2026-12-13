@@ -9,11 +9,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jauharibill/aswap/internal/claudeoauth"
 	"github.com/jauharibill/aswap/internal/config"
 )
 
@@ -30,7 +32,7 @@ type Server struct {
 
 	counters      map[string]*atomic.Uint64
 	aliasCounters sync.Map // alias name -> *atomic.Uint64
-	claude        *claudeAuth
+	claude        *claudeoauth.Store
 }
 
 // NewServer builds a server for the given provider configuration.
@@ -50,7 +52,7 @@ func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
 		},
 		Logf:     logf,
 		counters: map[string]*atomic.Uint64{},
-		claude:   newClaudeAuth(nil),
+		claude:   claudeoauth.NewStore(),
 	}
 	s.Resolver.Available = func(p config.Provider) bool {
 		if len(p.Keys()) > 0 {
@@ -536,7 +538,7 @@ func (s *Server) do(ctx context.Context, p config.Provider, key, url string, bod
 	case p.Auth == config.AuthClaudeOAuth:
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("anthropic-version", firstNonEmpty(orig.Header.Get("anthropic-version"), "2023-06-01"))
-		req.Header.Set("anthropic-beta", claudeBeta)
+		req.Header.Set("anthropic-beta", claudeoauth.Beta)
 		req.Header.Set("anthropic-dangerous-direct-browser-access", "true")
 		req.Header.Set("x-app", "cli")
 		req.Header.Set("X-Claude-Code-Session-Id", newSessionID())
@@ -553,7 +555,7 @@ func (s *Server) do(ctx context.Context, p config.Provider, key, url string, bod
 		req.Header.Set(k, v)
 	}
 	if p.Auth == config.AuthClaudeOAuth {
-		req.Header.Set("User-Agent", "claude-cli/"+claudeCLIVersion()+" (external, cli)")
+		req.Header.Set("User-Agent", claudeoauth.UserAgent())
 	} else {
 		req.Header.Set("User-Agent", "aswap-proxy")
 	}
@@ -665,22 +667,43 @@ func firstNonEmpty(values ...string) string {
 }
 
 // Summary describes the routes for the startup message.
-func (s *Server) Summary() string {
+func (s *Server) Summary(ctx context.Context) string {
 	var b strings.Builder
+	states := s.claude.States(ctx)
+	valid := 0
+	for _, st := range states {
+		if st.Valid {
+			valid++
+		}
+	}
 	for _, p := range s.Resolver.Providers() {
 		keys := len(p.Keys())
 		status := "no key"
 		switch {
 		case p.Auth == config.AuthClaudeOAuth:
-			if n := s.claude.Count(); n > 0 {
-				status = fmt.Sprintf("%d Claude login(s)", n)
-			} else {
+			switch {
+			case len(states) == 0:
 				status = "no Claude login"
+			case valid == len(states):
+				status = fmt.Sprintf("%d Claude login(s), valid", valid)
+			default:
+				status = fmt.Sprintf("%d/%d Claude login(s) valid", valid, len(states))
 			}
 		case keys > 0:
 			status = fmt.Sprintf("%d key(s)", keys)
 		}
 		fmt.Fprintf(&b, "  %-10s %-9s %-55s %s\n", p.Name, p.Dialect(), p.BaseURL, status)
+	}
+	if len(states) > 0 {
+		b.WriteString("\nClaude logins (\"claude\" provider):\n")
+		for _, st := range states {
+			fmt.Fprintf(&b, "  %-50s %s\n", shortenHome(st.Dir), st.Describe())
+		}
+		for _, dir := range s.claude.Dirs() {
+			if !hasState(states, dir) {
+				fmt.Fprintf(&b, "  %-50s not signed in\n", shortenHome(dir))
+			}
+		}
 	}
 	names := s.Resolver.Aliases()
 	if len(names) == 0 {
@@ -694,4 +717,23 @@ func (s *Server) Summary() string {
 		}
 	}
 	return b.String()
+}
+
+// shortenHome keeps a config path readable in the banner.
+func shortenHome(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rest, ok := strings.CutPrefix(dir, home); ok {
+			return "~" + rest
+		}
+	}
+	return dir
+}
+
+func hasState(states []claudeoauth.State, dir string) bool {
+	for _, st := range states {
+		if st.Dir == dir {
+			return true
+		}
+	}
+	return false
 }
