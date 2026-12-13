@@ -54,15 +54,7 @@ func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
 		counters: map[string]*atomic.Uint64{},
 		claude:   claudeoauth.NewStore(),
 	}
-	s.Resolver.Available = func(p config.Provider) bool {
-		if len(p.Keys()) > 0 {
-			return true
-		}
-		if p.Auth == config.AuthClaudeOAuth {
-			return s.claude.Available()
-		}
-		return false
-	}
+	s.Resolver.TrackClaudeLogins(s.claude)
 	for _, p := range s.Resolver.Providers() {
 		s.counters[p.Name] = &atomic.Uint64{}
 	}

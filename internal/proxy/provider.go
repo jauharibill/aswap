@@ -157,6 +157,18 @@ func (r *Resolver) usable(p config.Provider) bool {
 	return len(p.Keys()) > 0
 }
 
+// TrackClaudeLogins makes a provider with AuthClaudeOAuth usable while
+// src reports a login, so the resolver judges "claude" the same way the
+// proxy does instead of calling it keyless.
+func (r *Resolver) TrackClaudeLogins(src interface{ Available() bool }) {
+	r.Available = func(p config.Provider) bool {
+		if len(p.Keys()) > 0 {
+			return true
+		}
+		return p.Auth == config.AuthClaudeOAuth && src.Available()
+	}
+}
+
 // SetAliases installs the model aliases from config.
 func (r *Resolver) SetAliases(m map[string][]string) {
 	r.aliases = m
@@ -229,17 +241,15 @@ func (r *Resolver) AliasTargets(name string) ([]string, bool) {
 // NoKeyMessage explains why the implicit round-robin alias has no
 // target: no provider has a key.
 func (r *Resolver) NoKeyMessage() string {
-	var hints []string
+	var keys []string
 	seen := map[string]bool{}
+	claude := false
 	for _, p := range r.providers {
 		if r.usable(p) {
-			continue
+			return ""
 		}
 		if p.Auth == config.AuthClaudeOAuth {
-			if !seen["claude"] {
-				seen["claude"] = true
-				hints = append(hints, "a Claude Code login (`claude` once, then restart aswap serve)")
-			}
+			claude = true
 			continue
 		}
 		hint := p.APIKeyEnv
@@ -250,13 +260,21 @@ func (r *Resolver) NoKeyMessage() string {
 			continue
 		}
 		seen[hint] = true
-		hints = append(hints, hint)
+		keys = append(keys, hint)
 	}
-	sort.Strings(hints)
-	if len(hints) == 0 {
-		return "round-robin has no provider with a key: add api_key or api_key_env under \"providers\" in aswap's config.json, then restart aswap serve"
+	sort.Strings(keys)
+	var options []string
+	if len(keys) > 0 {
+		options = append(options, "export "+strings.Join(keys, ", "))
 	}
-	return fmt.Sprintf("round-robin has no provider with a key: export %s (or add api_key under \"providers\" in aswap's config.json), then restart aswap serve", strings.Join(hints, ", "))
+	if claude {
+		options = append(options, "sign in to Claude Code (`claude` once)")
+	}
+	if len(options) == 0 {
+		return "round-robin has nothing to call: add api_key or api_key_env under \"providers\" in aswap's config.json"
+	}
+	return "round-robin has nothing to call yet: " + strings.Join(options, ", or ") +
+		"; then restart aswap serve"
 }
 
 // ResolveAlias expands an alias into resolved targets, skipping targets

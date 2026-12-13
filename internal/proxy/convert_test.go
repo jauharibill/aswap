@@ -348,10 +348,42 @@ func TestDefaultModelFallsBackToFirstLiteralPattern(t *testing.T) {
 func TestNoKeyMessageNamesEnvironmentVariables(t *testing.T) {
 	r := NewResolver(nil)
 	msg := r.NoKeyMessage()
-	for _, want := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY", "restart aswap serve"} {
+	for _, want := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY", "Claude Code", "restart aswap serve"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("message %q missing %q", msg, want)
 		}
+	}
+}
+
+type stubLogins bool
+
+func (s stubLogins) Available() bool { return bool(s) }
+
+// A Claude Code login is a credential: a resolver that knows about one
+// must not claim round-robin is empty.
+func TestNoKeyMessageQuietsDownForAClaudeLogin(t *testing.T) {
+	r := NewResolver(nil)
+	r.TrackClaudeLogins(stubLogins(true))
+	if msg := r.NoKeyMessage(); msg != "" {
+		t.Fatalf("message = %q, want none", msg)
+	}
+	hasDefault := false
+	for _, name := range r.Aliases() {
+		if name == DefaultAlias {
+			hasDefault = true
+		}
+	}
+	if !hasDefault {
+		t.Fatalf("aliases = %v, want round-robin", r.Aliases())
+	}
+	p, model, err := r.Resolve("claude-opus-5-5")
+	if err != nil || p.Auth != config.AuthClaudeOAuth || model != "claude-opus-5-5" {
+		t.Fatalf("resolve = %v %q %v", p.Name, model, err)
+	}
+
+	r.TrackClaudeLogins(stubLogins(false))
+	if msg := r.NoKeyMessage(); msg == "" {
+		t.Fatal("a signed-out resolver must still warn")
 	}
 }
 
@@ -361,10 +393,10 @@ func TestRoundRobinWithoutKeysSaysSo(t *testing.T) {
 		{Name: "a", Type: "openai", BaseURL: "https://a.test/v1", APIKeyEnv: "EMPTY_KEY", DefaultModel: "a-1"},
 	}, nil)
 	_, _, err := s.plan(DefaultAlias)
-	if err == nil || !strings.Contains(err.Error(), "no provider with a key") {
+	if err == nil || !strings.Contains(err.Error(), "nothing to call") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, _, err := s.plan(""); err == nil || !strings.Contains(err.Error(), "no provider with a key") {
+	if _, _, err := s.plan(""); err == nil || !strings.Contains(err.Error(), "nothing to call") {
 		t.Fatalf("empty model err = %v", err)
 	}
 	if _, _, err := s.plan("typo-model"); err == nil || !strings.Contains(err.Error(), "no provider is configured") {

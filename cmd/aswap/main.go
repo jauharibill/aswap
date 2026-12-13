@@ -309,13 +309,7 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	})
 	srv.Verbose = verbose
 	srv.Resolver.SetAliases(cfg.ProxyAliases)
-	claudeDirs := []string{config.MainClaudeDir()}
-	for _, p := range cfg.Profiles {
-		if p.Kind() == config.Claude && p.Dir != "" {
-			claudeDirs = append(claudeDirs, p.Dir)
-		}
-	}
-	srv.SetClaudeDirs(claudeDirs)
+	srv.SetClaudeDirs(claudeDirs(cfg))
 
 	token := os.Getenv("ASWAP_PROXY_TOKEN")
 	tokenSource := "ASWAP_PROXY_TOKEN"
@@ -960,10 +954,30 @@ func cmdSet(cfg *config.Config, args []string) (int, error) {
 		return 1, err
 	}
 	fmt.Printf("aswap set %s: %s\n  %s\n", res.Agent, res.Path, res.Note)
-	if r := proxy.NewResolver(cfg.Providers); len(r.Aliases()) == 0 {
+	if r := resolverFor(cfg); len(r.Aliases()) == 0 {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", r.NoKeyMessage())
 	}
 	return 0, nil
+}
+
+// claudeDirs lists the config dirs where Claude Code may keep a login:
+// the default one plus every aswap profile.
+func claudeDirs(cfg *config.Config) []string {
+	dirs := []string{config.MainClaudeDir()}
+	for _, p := range cfg.Profiles {
+		if p.Kind() == config.Claude && p.Dir != "" {
+			dirs = append(dirs, p.Dir)
+		}
+	}
+	return dirs
+}
+
+// resolverFor builds a resolver that judges providers the way the proxy
+// does, so a Claude Code login counts as a credential here too.
+func resolverFor(cfg *config.Config) *proxy.Resolver {
+	r := proxy.NewResolver(cfg.Providers)
+	r.TrackClaudeLogins(claudeoauth.NewStore(claudeDirs(cfg)...))
+	return r
 }
 
 // proxyURL turns a listen address into a client-facing base URL.
