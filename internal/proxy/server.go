@@ -80,7 +80,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true}`)
+		// The header tells `aswap serve --daemon` that this port is
+		// answered by aswap and not by whatever else was already there.
+		w.Header().Set("X-Aswap", "1")
+		fmt.Fprintf(w, `{"ok":true,"pid":%d}`, os.Getpid())
 	})
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
