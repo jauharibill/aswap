@@ -486,6 +486,18 @@ func OpencodeConfigDir() string {
 	return filepath.Join(userHome(), ".config", "opencode")
 }
 
+// HermesConfigDir is where Hermes Agent keeps config.yaml ($HERMES_HOME,
+// by default ~/.hermes).
+func HermesConfigDir() string {
+	if d := os.Getenv("ASWAP_HERMES_DIR"); d != "" {
+		return d
+	}
+	if d := os.Getenv("HERMES_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(userHome(), ".hermes")
+}
+
 // PiConfigDir is where pi keeps models.json and settings.json.
 func PiConfigDir() string {
 	if d := os.Getenv("ASWAP_PI_DIR"); d != "" {

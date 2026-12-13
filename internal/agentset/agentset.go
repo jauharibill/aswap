@@ -49,6 +49,7 @@ func Agents() []Agent {
 		{"codex", "Codex CLI", filepath.Join(config.MainCodexDir(), "config.toml")},
 		{"opencode", "OpenCode", filepath.Join(config.OpencodeConfigDir(), "opencode.json")},
 		{"pi", "pi", filepath.Join(config.PiConfigDir(), "models.json")},
+		{"hermes", "Hermes Agent", filepath.Join(config.HermesConfigDir(), "config.yaml")},
 	}
 }
 
@@ -77,6 +78,8 @@ func Set(name string, o Options) (Result, error) {
 		return setOpencode(o)
 	case "pi":
 		return setPi(o)
+	case "hermes":
+		return setHermes(o)
 	}
 	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
 }
@@ -94,6 +97,8 @@ func Unset(name string, o UnsetOptions) (Result, error) {
 		return unsetOpencode()
 	case "pi":
 		return unsetPi()
+	case "hermes":
+		return unsetHermes(o)
 	}
 	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
 }

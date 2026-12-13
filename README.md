@@ -62,8 +62,8 @@ again. aswap does that for you, as soon as the limit appears.
 - **Local API proxy with your subscription first**: `aswap serve` speaks both
   the OpenAI and the Anthropic wire format. Model `round-robin` rotates across
   your Claude Code logins and only falls back to API-key providers when they
-  fail or are rate limited. `aswap set` points pi, opencode, Codex and Claude
-  Code at it without any environment variables.
+  fail or are rate limited. `aswap set` points pi, opencode, Codex, Claude Code
+  and Hermes Agent at it without any environment variables.
 - macOS and Linux, a single Go binary, installable with Homebrew.
   (OpenCode support also needs the `sqlite3` command, to read its session
   database.)
@@ -75,6 +75,17 @@ Homebrew (macOS or Linux):
 ```sh
 brew install jauharibill/tap/aswap
 brew upgrade jauharibill/tap/aswap   # later, to update
+```
+
+Debian or Ubuntu, from the apt repository:
+
+```sh
+curl -fsSL https://aswap.bill.web.id/deb/aswap.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/aswap.gpg
+echo "deb [signed-by=/usr/share/keyrings/aswap.gpg] https://aswap.bill.web.id/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/aswap.list
+sudo apt update && sudo apt install aswap
+sudo apt install --only-upgrade aswap   # later, to update
 ```
 
 Or with Go, or download an archive for your OS from
@@ -190,8 +201,15 @@ aswap set pi           # ~/.pi/agent/models.json, default model aswap/round-robi
 aswap set opencode     # ~/.config/opencode/opencode.json, provider aswap
 aswap set codex        # ~/.codex/config.toml, model_providers.aswap
 aswap set claude       # ~/.claude/settings.json, ANTHROPIC_BASE_URL and token
+aswap set hermes       # ~/.hermes/config.yaml, custom_providers.aswap and model
 aswap set claude --model sumopod/glm-5.3   # or ask for one model directly
 ```
+
+`aswap set hermes` adds a `custom_providers` entry named `aswap` and points
+`model.provider`, `model.base_url` and `model.api_key` at the proxy; the rest
+of `~/.hermes/config.yaml` (other providers, comments, key order) is left
+alone. The previous `model` values are saved in `~/.aswap/hermes-model.json`,
+and `aswap unset hermes` puts them back.
 
 pi with `aswap/round-robin`: the answer comes from the Claude Code login, and
 the status bar shows the provider and model it used.
@@ -277,7 +295,9 @@ it does not use the GitHub API quota. `aswap version` checks right away.
 `aswap update` installs the newest release the same way aswap was installed:
 `brew upgrade` for Homebrew, `go install …@<tag>` for Go, and for a release
 binary it downloads the archive, checks its SHA-256 against `checksums.txt`
-and replaces the binary. A build from source (`go build`, `go install ./cmd/aswap`)
+and replaces the binary. A package installed with apt is upgraded by apt
+(`sudo apt update && sudo apt install --only-upgrade aswap`); aswap says so
+instead of replacing a file dpkg owns. A build from source (`go build`, `go install ./cmd/aswap`)
 is replaced by the release binary the same way. `aswap update --check` only
 tells you what it would do. Turn the check off with `ASWAP_NO_UPDATE_CHECK=1`;
 unversioned `dev` builds never check on their own.

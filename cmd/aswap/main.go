@@ -218,7 +218,11 @@ func cmdUpdate(args []string) (int, error) {
 		how = "Local build, replaced by the release binary"
 	}
 	fmt.Printf("aswap %s is available (you have %s).\n%s: %s\n", s.Latest, cur, how, plan.Command(s.Latest))
-	if checkOnly {
+	if checkOnly || plan.Method == update.Apt {
+		if plan.Method == update.Apt {
+			fmt.Println("apt owns this file; the command above upgrades it.")
+			return 0, nil
+		}
 		fmt.Println("Run `aswap update` to install it.")
 		return 0, nil
 	}
@@ -940,7 +944,7 @@ Removes what "aswap set" wrote: the provider entry, the proxy env and the
 default model, so the agent goes back to its own login and model. Other
 settings in the same file are left alone.
 
-  aswap unset claude | codex | opencode | pi
+  aswap unset claude | codex | opencode | pi | hermes
   aswap unset --all`
 
 const setUsage = `usage: aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME] [--no-default]
@@ -954,6 +958,8 @@ ASWAP_PROXY_TOKEN or ~/.aswap/proxy_token (created when missing).
   codex      ~/.codex/config.toml           model_providers.aswap
   opencode   ~/.config/opencode/opencode.json   provider aswap
   pi         ~/.pi/agent/models.json        provider aswap, default model
+  hermes     ~/.hermes/config.yaml          custom_providers entry and
+                                             model provider/base_url
 
 Options:
   --addr URL      proxy address (default: the config's proxy_addr)
@@ -964,6 +970,7 @@ Options:
 
 Examples:
   aswap set pi
+  aswap set hermes
   aswap set claude --model qwen/qwen3-max
   aswap set opencode --addr 127.0.0.1:9000 --no-default
   aswap unset pi          # back to pi's own model`

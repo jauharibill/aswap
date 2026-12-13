@@ -177,6 +177,34 @@ func TestDetect(t *testing.T) {
 	}
 }
 
+func TestDetectApt(t *testing.T) {
+	dir := t.TempDir()
+	receipt := filepath.Join(dir, "aswap.list")
+	old := dpkgList
+	dpkgList = receipt
+	t.Cleanup(func() { dpkgList = old })
+	look := func(name string) (string, error) { return "/usr/bin/" + name, nil }
+
+	// No receipt yet: a binary in /usr/bin is still just a binary.
+	if p := detect("/usr/bin/aswap", "v0.2.0", "", look); p.Method == Apt {
+		t.Fatalf("apt without dpkg receipt: %+v", p)
+	}
+	if err := os.WriteFile(receipt, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := detect("/usr/bin/aswap", "v0.2.0", "", look)
+	if p.Method != Apt {
+		t.Fatalf("apt install: %+v", p)
+	}
+	if cmd := p.Command("v0.3.0"); !strings.Contains(cmd, "apt install --only-upgrade aswap") {
+		t.Fatalf("command = %q", cmd)
+	}
+	// A go install into ~/go/bin is not dpkg's, receipt or not.
+	if p := detect(filepath.Join(dir, "aswap"), "", "v0.2.0", look); p.Method != GoInstall {
+		t.Fatalf("go install under an apt receipt: %+v", p)
+	}
+}
+
 // fakeRelease serves checksums.txt and an archive holding script as "aswap".
 func fakeRelease(t *testing.T, tag, script string, corrupt bool) {
 	t.Helper()

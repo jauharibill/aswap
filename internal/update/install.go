@@ -35,6 +35,7 @@ const (
 	Homebrew
 	GoInstall
 	Binary
+	Apt
 )
 
 func (m Method) String() string {
@@ -45,6 +46,8 @@ func (m Method) String() string {
 		return "go install"
 	case Binary:
 		return "release binary"
+	case Apt:
+		return "apt"
 	}
 	return "unknown"
 }
@@ -65,6 +68,8 @@ func (p Plan) Command(tag string) string {
 		return "brew upgrade " + TapFormula
 	case GoInstall:
 		return "go install " + Module + "@" + tag
+	case Apt:
+		return "sudo apt update && sudo apt install --only-upgrade aswap"
 	case Binary:
 		what := p.Exe
 		if p.Local {
@@ -112,6 +117,13 @@ func detect(exe, ld, modVersion string, lookPath func(string) (string, error)) P
 		p.Method, p.Tool = Homebrew, brew
 		return p
 	}
+	// apt keeps its receipts here, and replacing the binary behind
+	// dpkg's back would leave the package database describing a file it
+	// no longer owns.
+	if isAptInstall(exe) {
+		p.Method = Apt
+		return p
+	}
 	if ld != "" {
 		return binaryPlan(p, "the release binary")
 	}
@@ -141,6 +153,18 @@ func binaryPlan(p Plan, what string) Plan {
 	}
 	p.Method = Binary
 	return p
+}
+
+// dpkgList is the receipt apt writes for the aswap package; tests point it
+// elsewhere.
+var dpkgList = "/var/lib/dpkg/info/aswap.list"
+
+func isAptInstall(exe string) bool {
+	if !strings.HasPrefix(exe, "/usr/bin/") && !strings.HasPrefix(exe, "/usr/sbin/") {
+		return false
+	}
+	_, err := os.Stat(dpkgList)
+	return err == nil
 }
 
 func writableDir(dir string) error {
@@ -187,6 +211,8 @@ func Install(ctx context.Context, plan Plan, tag string) (Result, error) {
 			return res, fmt.Errorf("go install: %w\n%s", err, tail(out))
 		}
 		res.Exe = plan.Exe
+	case Apt:
+		return res, errors.New("aswap is installed by apt: run \"sudo apt update && sudo apt install --only-upgrade aswap\"")
 	case Binary:
 		if err = replaceBinary(ctx, plan.Exe, tag); err != nil {
 			return res, err

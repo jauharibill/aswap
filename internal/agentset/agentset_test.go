@@ -2,6 +2,7 @@ package agentset
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -410,5 +411,228 @@ func TestUnsetTwiceSaysNothingToRemove(t *testing.T) {
 func TestUnsetUnknownAgent(t *testing.T) {
 	if _, err := Unset("nope", UnsetOptions{}); err == nil {
 		t.Fatal("want an error for an unknown agent")
+	}
+}
+
+func hermesHome(t *testing.T, config string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("ASWAP_HERMES_DIR", dir)
+	t.Setenv("ASWAP_HOME", t.TempDir())
+	path := filepath.Join(dir, "config.yaml")
+	if config != "" {
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func readTextFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestSetHermesAddsProviderAndModel(t *testing.T) {
+	existing := `model:
+  default: "claude-opus-5-5"
+  provider: "anthropic"
+providers:
+  ollama-launch:
+    api: http://127.0.0.1:11434/v1
+    default_model: nemotron-3-super:cloud
+    name: Ollama
+
+custom_providers:
+  - name: 9router
+    base_url: http://localhost:20128/v1
+    api_key: ''
+    api_mode: chat_completions
+    models:
+      round-robin: {}
+
+agent:
+  max_turns: 150
+`
+	path := hermesHome(t, existing)
+	res, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787/", Token: "tok-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Agent != "hermes" || res.Path != path {
+		t.Fatalf("result = %+v", res)
+	}
+	got := readTextFile(t, path)
+	for _, want := range []string{
+		`  provider: custom`,
+		`  base_url: "http://127.0.0.1:8787/v1"`,
+		`  api_key: "tok-1"`,
+		`  api_mode: chat_completions`,
+		`  default: "round-robin"`,
+		"  - name: aswap\n    base_url: \"http://127.0.0.1:8787/v1\"\n    api_key: \"tok-1\"\n    model: \"round-robin\"\n    api_mode: chat_completions",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	// The rest of the file is untouched: other providers, their models, keys.
+	for _, keep := range []string{
+		"  - name: 9router\n    base_url: http://localhost:20128/v1",
+		"      round-robin: {}",
+		"agent:\n  max_turns: 150",
+		"    default_model: nemotron-3-super:cloud",
+	} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("lost %q in:\n%s", keep, got)
+		}
+	}
+	if strings.Count(got, "name: aswap") != 1 {
+		t.Fatalf("aswap entry written twice:\n%s", got)
+	}
+	// Hermes' own flow keeps the model on the entry so the picker pre-selects it.
+	if !strings.Contains(got, `model: "round-robin"`) {
+		t.Fatalf("entry has no model:\n%s", got)
+	}
+}
+
+func TestSetHermesTwiceKeepsOneEntryAndTheFirstBackup(t *testing.T) {
+	path := hermesHome(t, "model:\n  default: \"claude-opus-5-5\"\n  provider: \"anthropic\"\n")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok-2", Model: "fast"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTextFile(t, path)
+	if strings.Count(got, "- name: aswap") != 1 {
+		t.Fatalf("entry duplicated:\n%s", got)
+	}
+	if !strings.Contains(got, `api_key: "tok-2"`) || !strings.Contains(got, `default: "fast"`) {
+		t.Fatalf("second set did not update:\n%s", got)
+	}
+	b, err := os.ReadFile(filepath.Join(os.Getenv("ASWAP_HOME"), "hermes-model.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"provider": "\"anthropic\""`) {
+		t.Fatalf("backup should still hold the original provider:\n%s", b)
+	}
+}
+
+func TestSetHermesNoDefaultLeavesModelAlone(t *testing.T) {
+	path := hermesHome(t, "model:\n  default: \"claude-opus-5-5\"\n  provider: \"anthropic\"\n")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok", KeepDefault: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTextFile(t, path)
+	if !strings.Contains(got, `provider: "anthropic"`) || strings.Contains(got, "provider: \"custom\"") {
+		t.Fatalf("--no-default touched the model block:\n%s", got)
+	}
+	if !strings.Contains(got, "- name: aswap") {
+		t.Fatalf("provider missing:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("ASWAP_HOME"), "hermes-model.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup written without touching the model: %v", err)
+	}
+}
+
+func TestUnsetHermesRestoresThePreviousModel(t *testing.T) {
+	existing := "# my hermes\nmodel:\n  default: \"claude-opus-5-5\"\n  provider: \"anthropic\"\n\ncustom_providers:\n  - name: 9router\n    base_url: http://localhost:20128/v1\n"
+	path := hermesHome(t, existing)
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Unset("hermes", UnsetOptions{BaseURL: "http://127.0.0.1:8787"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Note, "previous model settings back") {
+		t.Fatalf("note = %q", res.Note)
+	}
+	got := readTextFile(t, path)
+	for _, want := range []string{"# my hermes", `default: "claude-opus-5-5"`, `provider: "anthropic"`, "  - name: 9router"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, gone := range []string{"name: aswap", "base_url: \"http://127.0.0.1:8787/v1\"", "api_mode: chat_completions", "api_key: \"tok\""} {
+		if strings.Contains(got, gone) {
+			t.Fatalf("%q should be gone:\n%s", gone, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("ASWAP_HOME"), "hermes-model.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup left behind: %v", err)
+	}
+	if res, err := Unset("hermes", UnsetOptions{BaseURL: "http://127.0.0.1:8787"}); err != nil || !strings.Contains(res.Note, "nothing to remove") {
+		t.Fatalf("second unset = %+v, %v", res, err)
+	}
+}
+
+func TestSetHermesCreatesAConfigAndUsesAnEmptyList(t *testing.T) {
+	path := hermesHome(t, "")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTextFile(t, path)
+	if !strings.HasPrefix(got, "custom_providers:\n") || !strings.Contains(got, "\nmodel:\n  provider: custom") {
+		t.Fatalf("new config = \n%s", got)
+	}
+
+	path = hermesHome(t, "custom_providers: []\nmodel: {}\n")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	got = readTextFile(t, path)
+	if strings.Contains(got, "custom_providers: []") || !strings.Contains(got, "custom_providers:\n  - name: aswap") {
+		t.Fatalf("empty list not replaced = \n%s", got)
+	}
+	if !strings.Contains(got, "model:\n  provider: custom") {
+		t.Fatalf("empty mapping not filled = \n%s", got)
+	}
+
+	// Hermes writes lists without indenting the dash; accept that layout.
+	path = hermesHome(t, "custom_providers:\n- name: other\n  base_url: http://example.test/v1\n")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	got = readTextFile(t, path)
+	if !strings.Contains(got, "- name: other\n  base_url: http://example.test/v1\n- name: aswap\n  base_url: \"http://127.0.0.1:8787/v1\"") {
+		t.Fatalf("flush list not handled = \n%s", got)
+	}
+}
+
+func TestSetHermesRefusesAnOddCustomProvidersValue(t *testing.T) {
+	path := hermesHome(t, "custom_providers: nope\n")
+	before := readTextFile(t, path)
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err == nil || !strings.Contains(err.Error(), "not a YAML list") {
+		t.Fatalf("err = %v", err)
+	}
+	if after := readTextFile(t, path); after != before {
+		t.Fatalf("file changed despite the error:\n%s", after)
+	}
+}
+
+func TestSetHermesClearsAKeyEnvThatWouldOutrankTheToken(t *testing.T) {
+	path := hermesHome(t, "model:\n  default: \"gpt-5\"\n  provider: \"openai\"\n  api_key_env: \"OPENAI_API_KEY\"\n")
+	if _, err := Set("hermes", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTextFile(t, path)
+	if strings.Contains(got, "api_key_env") {
+		t.Fatalf("model kept an env pointer next to the token:\n%s", got)
+	}
+	if !strings.Contains(got, `api_key: "tok"`) {
+		t.Fatalf("token missing:\n%s", got)
+	}
+	if _, err := Unset("hermes", UnsetOptions{BaseURL: "http://127.0.0.1:8787"}); err != nil {
+		t.Fatal(err)
+	}
+	got = readTextFile(t, path)
+	if !strings.Contains(got, `api_key_env: "OPENAI_API_KEY"`) || !strings.Contains(got, `default: "gpt-5"`) {
+		t.Fatalf("unset did not put the env pointer back:\n%s", got)
 	}
 }
