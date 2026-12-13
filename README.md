@@ -58,6 +58,9 @@ again. aswap does that for you, as soon as the limit appears.
   `aswap codex …` and `aswap opencode …` do the same for the other two tools.
 - **Update check and self-update**: tells you when a new aswap release is out,
   without slowing down startup. `aswap update` installs it.
+- **Local API proxy with your own keys**: `aswap serve` speaks both the OpenAI
+  and the Anthropic wire format; `aswap provider add` keeps an upstream's API
+  key on this machine instead of in an environment variable.
 - macOS and Linux, a single Go binary, installable with Homebrew.
   (OpenCode support also needs the `sqlite3` command, to read its session
   database.)
@@ -122,6 +125,23 @@ After a switch, Claude Code may say the session belongs to another account
 and ask you to choose. Pick the new account and carry on. Set
 `"resume_prompt": "continue"` in `~/.aswap/config.json` to send a message
 automatically after a switch.
+
+### Local proxy with your own API keys
+
+`aswap serve` listens on `127.0.0.1:8787` and forwards both OpenAI
+(`/v1/chat/completions`, `/v1/responses`) and Anthropic (`/v1/messages`)
+requests to the upstream that owns the model. Credentials come from the
+environment, from a Claude Code login, or from aswap's own config:
+
+```sh
+aswap provider add aihubmix --url https://aihubmix.com/v1 --key sk-… \
+    --models "gemini-*" --default-model gemini-3-pro
+aswap provider list
+aswap serve --daemon
+```
+
+The key is kept in `providers` in `~/.aswap/config.json`, readable only by
+you. Keys sent by a client are never forwarded upstream.
 
 ## FAQ
 

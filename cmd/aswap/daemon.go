@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -90,10 +91,13 @@ func removeDaemonOnExit() {
 // this terminal, logging to ~/.aswap/serve.log.
 func startDaemon(addr string, args []string) (int, error) {
 	if d, ok := readDaemon(); ok {
-		if processAlive(d.PID) {
+		if daemonRunning(d) {
 			return 0, fmt.Errorf("already running (pid %d, http://%s); use --stop first", d.PID, d.Addr)
 		}
 		removeDaemon()
+	}
+	if other, ok := healthPID(addr); ok {
+		return 0, fmt.Errorf("an aswap serve not started with --daemon already answers on %s (pid %d); stop it first", addr, other)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -123,15 +127,15 @@ func startDaemon(addr string, args []string) (int, error) {
 	// its own session, where it outlives this process.
 	go func() { _ = child.Wait() }()
 
-	// Wait until the child is serving, so a port that is already taken
-	// reads the same here as it does in the foreground: the child builds
-	// its banner (one API call) before it listens.
+	// Wait until the child itself answers /healthz, so a port that is
+	// already taken reads the same here as it does in the foreground. The
+	// child listens before it builds its banner, so this is quick.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if !processAlive(pid) {
 			return 0, fmt.Errorf("aswap serve exited right away:\n%s", tailLines(logPath(), 12))
 		}
-		if aswapOn(addr) {
+		if got, ok := healthPID(addr); ok && got == pid {
 			time.Sleep(50 * time.Millisecond)
 			if processAlive(pid) {
 				break
@@ -158,7 +162,7 @@ func stopDaemon() error {
 		fmt.Println("aswap serve: not running")
 		return nil
 	}
-	if processGone(d.PID) {
+	if !daemonRunning(d) {
 		removeDaemon()
 		fmt.Println("aswap serve: not running (removed a stale pid file)")
 		return nil
@@ -184,7 +188,7 @@ func daemonStatus() {
 		fmt.Println("aswap serve: not running")
 		return
 	}
-	if processGone(d.PID) {
+	if !daemonRunning(d) {
 		removeDaemon()
 		fmt.Println("aswap serve: not running (removed a stale pid file)")
 		return
@@ -201,12 +205,49 @@ func daemonStatus() {
 		d.PID, d.Addr, started, health, shortenHomePath(logPath()))
 }
 
-// aswapOn reports whether addr answers as aswap, so the parent knows the
-// child is really serving and the port is not someone else's.
-func aswapOn(addr string) bool {
-	host, port, err := net.SplitHostPort(addr)
+// daemonRunning reports whether the pid file still names the proxy. After
+// a reboot or a hard kill the file outlives the daemon and its pid can
+// belong to another program, which must never be signalled or reported
+// as aswap.
+func daemonRunning(d daemonInfo) bool {
+	if processGone(d.PID) {
+		return false
+	}
+	if got, ok := healthPID(d.Addr); ok && got == d.PID {
+		return true
+	}
+	// Not answering (busy or hung): trust the pid only if the process is
+	// an aswap serve.
+	return isAswapServe(d.PID)
+}
+
+// isAswapServe reports whether pid runs `aswap serve`.
+func isAswapServe(pid int) bool {
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return false
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) < 2 || !strings.Contains(filepath.Base(fields[0]), "aswap") {
+		return false
+	}
+	return fields[1] == "serve" || fields[1] == "proxy"
+}
+
+// aswapOn reports whether addr answers as aswap, so the port is known not
+// to be someone else's.
+func aswapOn(addr string) bool {
+	_, ok := healthPID(addr)
+	return ok
+}
+
+// healthPID asks addr's /healthz which aswap process answers. ok is false
+// when nothing answers or the server is not aswap; pid is 0 for an aswap
+// too old to report it.
+func healthPID(addr string) (pid int, ok bool) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, false
 	}
 	switch host {
 	case "", "0.0.0.0", "::", "[::]":
@@ -215,10 +256,17 @@ func aswapOn(addr string) bool {
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK && resp.Header.Get("X-Aswap") != ""
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Aswap") == "" {
+		return 0, false
+	}
+	var body struct {
+		PID int `json:"pid"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&body)
+	return body.PID, true
 }
 
 // tailLines is the last n lines of path, for a startup failure.

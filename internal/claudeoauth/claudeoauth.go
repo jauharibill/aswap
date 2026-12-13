@@ -93,6 +93,11 @@ type Store struct {
 	API string
 	// TokenURL is the refresh endpoint. Empty means the public one.
 	TokenURL string
+	// ReadOnly stops the store from refreshing. A refresh rotates the
+	// refresh token, and a Claude Code session that is already running
+	// still holds the old one, so commands that only look (aswap status,
+	// aswap set) leave refreshing to Claude Code and aswap serve.
+	ReadOnly bool
 }
 
 // NewStore builds a store for the given Claude config directories.
@@ -298,6 +303,10 @@ func (s *Store) Tokens() ([]string, error) {
 	var problems []string
 	for _, c := range s.creds {
 		if c.expiresAt > 0 && c.expiresAt < time.Now().Add(5*time.Minute).UnixMilli() {
+			if s.ReadOnly {
+				problems = append(problems, c.label()+": token expired")
+				continue
+			}
 			if err := s.refreshLocked(c); err != nil {
 				problems = append(problems, err.Error())
 				continue
@@ -314,8 +323,22 @@ func (s *Store) Tokens() ([]string, error) {
 	return out, nil
 }
 
-// Available reports whether at least one usable token is known.
+// Available reports whether at least one usable token is known. A
+// read-only store also counts an expired login that still has a refresh
+// token, since Claude Code or aswap serve will refresh it on next use.
 func (s *Store) Available() bool {
+	if s.ReadOnly {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.ensureLocked()
+		now := time.Now().UnixMilli()
+		for _, c := range s.creds {
+			if c.refresh != "" || c.expiresAt == 0 || c.expiresAt > now {
+				return true
+			}
+		}
+		return false
+	}
 	tokens, err := s.Tokens()
 	return err == nil && len(tokens) > 0
 }
@@ -336,6 +359,27 @@ func (s *Store) Count() int {
 func (s *Store) Refresh(token string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if fresh, ok := s.rereadLocked(token); ok {
+		return fresh, nil
+	}
+	if s.ReadOnly {
+		return "", errors.New("token rejected and not refreshed (read-only check)")
+	}
+	for _, c := range s.creds {
+		if c.access != token {
+			continue
+		}
+		if err := s.refreshLocked(c); err != nil {
+			return "", err
+		}
+		return c.access, nil
+	}
+	return "", errors.New("unknown Claude Code token")
+}
+
+// rereadLocked reloads the stored credentials and returns the newer
+// token of the login that held token, when Claude Code has rotated it.
+func (s *Store) rereadLocked(token string) (string, bool) {
 	s.ensureLocked()
 	label := ""
 	for _, c := range s.creds {
@@ -349,20 +393,23 @@ func (s *Store) Refresh(token string) (string, error) {
 	if label != "" {
 		for _, c := range s.creds {
 			if c.label() == label && c.access != token {
-				return c.access, nil
+				return c.access, true
 			}
 		}
 	}
+	return "", false
+}
+
+// expiryOf is the stored expiry of the login that currently holds token.
+func (s *Store) expiryOf(token string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, c := range s.creds {
-		if c.access != token {
-			continue
+		if c.access == token {
+			return c.expiresAt, true
 		}
-		if err := s.refreshLocked(c); err != nil {
-			return "", err
-		}
-		return c.access, nil
 	}
-	return "", errors.New("unknown Claude Code token")
+	return 0, false
 }
 
 func (s *Store) refreshLocked(c *credential) error {
@@ -513,6 +560,11 @@ func (s *Store) State(ctx context.Context, dir string) State {
 func (s *Store) check(ctx context.Context, c *credential) State {
 	st := State{Dir: c.dir, Label: c.label(), SignedIn: true, Checked: true, ExpiresAt: millis(c.expiresAt)}
 	token, err := s.liveToken(c)
+	if errors.Is(err, errNotRefreshed) {
+		// Read-only: an expired token is reported as such, not refreshed.
+		st.Checked = false
+		return st
+	}
 	if err != nil {
 		st.Err = err.Error()
 		return st
@@ -527,6 +579,9 @@ func (s *Store) check(ctx context.Context, c *credential) State {
 		if fresh, rerr := s.Refresh(token); rerr == nil {
 			token = fresh
 			err = s.probe(ctx, token)
+			if ms, ok := s.expiryOf(token); ok {
+				st.ExpiresAt = millis(ms)
+			}
 		}
 	}
 	if err != nil {
@@ -543,12 +598,22 @@ func (s *Store) liveToken(c *credential) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.expiresAt > 0 && c.expiresAt < time.Now().Add(time.Minute).UnixMilli() {
+		if s.ReadOnly {
+			if c.expiresAt < time.Now().UnixMilli() {
+				return "", errNotRefreshed
+			}
+			// Still valid for under a minute: probe it as it is.
+			return c.access, nil
+		}
 		if err := s.refreshLocked(c); err != nil {
 			return "", err
 		}
 	}
 	return c.access, nil
 }
+
+// errNotRefreshed marks an expired token a read-only store left alone.
+var errNotRefreshed = errors.New("token expired, not refreshed")
 
 // oauthError reads the error body the token endpoint sends, which names
 // the cause ("Refresh token expired") better than the status does.

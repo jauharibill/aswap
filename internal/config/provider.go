@@ -28,6 +28,21 @@ func (p Provider) Keys() []string {
 	return out
 }
 
+// KeyEnvNames lists the environment variables this provider reads its
+// keys from, in the order they are tried.
+func (p Provider) KeyEnvNames() []string {
+	var out []string
+	for _, env := range p.APIKeyEnvs {
+		if env = strings.TrimSpace(env); env != "" {
+			out = append(out, env)
+		}
+	}
+	if p.APIKeyEnv != "" {
+		out = append(out, p.APIKeyEnv)
+	}
+	return out
+}
+
 // Dialect is the wire format a provider speaks.
 func (p Provider) Dialect() string {
 	if strings.EqualFold(p.Type, APIAnthropic) {

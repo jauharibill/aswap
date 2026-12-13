@@ -239,15 +239,28 @@ func (r *Resolver) AliasTargets(name string) ([]string, bool) {
 }
 
 // NoKeyMessage explains why the implicit round-robin alias has no
-// target: no provider has a key.
+// target, or is "" when it has one.
 func (r *Resolver) NoKeyMessage() string {
+	if len(r.defaultRoundRobin()) > 0 {
+		return ""
+	}
+	var usable []string
+	for _, p := range r.providers {
+		if r.usable(p) {
+			usable = append(usable, p.Name)
+		}
+	}
+	if len(usable) > 0 {
+		// Credentials exist, but none of those providers names a plain
+		// model round-robin could call.
+		return "round-robin has nothing to call: " + strings.Join(usable, ", ") +
+			" has credentials but no default_model (only model patterns); set default_model," +
+			" or list targets under proxy_aliases.round-robin in aswap's config.json"
+	}
 	var keys []string
 	seen := map[string]bool{}
 	claude := false
 	for _, p := range r.providers {
-		if r.usable(p) {
-			return ""
-		}
 		if p.Auth == config.AuthClaudeOAuth {
 			claude = true
 			continue

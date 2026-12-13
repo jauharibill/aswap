@@ -70,7 +70,7 @@ func (p Profile) Label() string {
 
 // Config is ~/.aswap/config.json.
 type Config struct {
-	Profiles []Profile `json:"profiles"`
+	Profiles []Profile `json:"profiles,omitempty"`
 	// AutoSwitch: when false, aswap only records limits and tells you;
 	// it does not restart Claude Code on another account.
 	AutoSwitch bool `json:"auto_switch"`
@@ -129,7 +129,7 @@ const (
 // "provider/model".
 type Provider struct {
 	Name       string            `json:"name"`
-	Type       string            `json:"type"`
+	Type       string            `json:"type,omitempty"`
 	BaseURL    string            `json:"base_url"`
 	APIKeyEnv  string            `json:"api_key_env,omitempty"`
 	APIKeyEnvs []string          `json:"api_key_envs,omitempty"`

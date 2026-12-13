@@ -44,7 +44,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap add <name> [--provider claude|codex|opencode]
                              add an account and sign in
   aswap login <name>         sign in (again) on a profile
-  aswap status [--offline]   accounts, who is signed in, whether each
+  aswap status [--offline|--refresh]
+                             accounts, who is signed in, whether each
                              Claude Code token still works, known limits
   aswap run [--profile P] [claude args…]
                              start claude on the first account with usage left;
@@ -58,6 +59,11 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              point claude, codex, opencode or pi at the proxy
   aswap unset <agent> [--all] remove aswap's provider from that agent, so it
                              goes back to its own default model
+  aswap provider add <name> --url URL --key KEY [--models LIST]
+                             keep an API key for aswap serve in aswap's config
+  aswap provider list        upstreams the proxy would call, and their keys
+  aswap provider remove <name>
+                             drop a provider you added
   aswap sync                 re-link shared files and copy settings into every profile
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
@@ -107,8 +113,8 @@ func dispatch(cmd string, args []string) (int, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		switch cmd {
-		case "serve", "proxy", "set", "connect", "unset", "disconnect":
-			cfg = &config.Config{}
+		case "serve", "proxy", "set", "connect", "unset", "disconnect", "provider", "providers":
+			cfg = defaultConfig()
 		default:
 			return 1, err
 		}
@@ -141,6 +147,8 @@ func dispatch(cmd string, args []string) (int, error) {
 		return cmdSet(cfg, args)
 	case "unset", "disconnect":
 		return cmdUnset(cfg, args)
+	case "provider", "providers":
+		return cmdProvider(cfg, args)
 	case "reset":
 		return 0, cmdReset(cfg, args)
 	case "env":
@@ -331,6 +339,16 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	// Listen and serve before the banner: building it checks every Claude
+	// login over the network, which can take longer than `serve --daemon`
+	// waits for /healthz.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return 1, err
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.ServeListener(ctx, ln) }()
+
 	tokenLine := "disabled (--no-token): any client on this machine can use the proxy"
 	if token != "" {
 		tokenLine = token + "   (stored in " + tokenSource + ")"
@@ -361,7 +379,7 @@ the Claude Code login on this machine ("claude" provider). Credentials
 sent by a client are never forwarded upstream. Point an agent at it with:
 aswap set claude|codex|opencode|pi
 `, addr, tokenLine, addr, token, addr, token, addr, srv.Summary(ctx))
-	return 0, srv.Serve(ctx, addr)
+	return 0, <-served
 }
 
 func runFlags(args []string) (run.Options, []string, error) {
@@ -384,17 +402,30 @@ func runFlags(args []string) (run.Options, []string, error) {
 	return o, args, nil
 }
 
+// defaultConfig is what aswap writes when it creates config.json: the
+// logins are added later, the rest is ready to use.
+func defaultConfig() *config.Config {
+	return &config.Config{
+		AutoSwitch:  true,
+		ClaudeBin:   "claude",
+		CodexBin:    "codex",
+		OpencodeBin: "opencode",
+		ProxyAddr:   "127.0.0.1:8787",
+	}
+}
+
 func cmdInit() error {
-	if cfg, err := config.Load(); err == nil {
-		fmt.Printf("aswap is already set up in %s (%d profiles).\n", config.Home(), len(cfg.Profiles))
-		return nil
+	cfg := defaultConfig()
+	if existing, err := config.Load(); err == nil {
+		// Something already wrote config.json (a provider, say) but no
+		// account yet: keep what is there and add the login.
+		if len(existing.Profiles) > 0 {
+			fmt.Printf("aswap is already set up in %s (%d profiles).\n", config.Home(), len(existing.Profiles))
+			return nil
+		}
+		cfg = existing
 	}
-	cfg := &config.Config{
-		Profiles:   []config.Profile{{Name: "main"}},
-		AutoSwitch: true,
-		ClaudeBin:  "claude",
-		ProxyAddr:  "127.0.0.1:8787",
-	}
+	cfg.Profiles = append(cfg.Profiles, config.Profile{Name: "main"})
 	if err := cfg.Save(); err != nil {
 		return err
 	}
@@ -655,10 +686,13 @@ func warnSameAccount(cfg *config.Config, p config.Profile, a profile.Auth) {
 
 func cmdStatus(cfg *config.Config, args []string) error {
 	offline := false
+	refresh := false
 	for _, a := range args {
 		switch a {
 		case "--offline", "--no-token-check":
 			offline = true
+		case "--refresh":
+			refresh = true
 		case "-h", "--help":
 			fmt.Println(statusHelp)
 			return nil
@@ -686,7 +720,7 @@ func cmdStatus(cfg *config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	tokens := tokenStates(cfg, offline)
+	tokens, expired := tokenStates(cfg, offline, refresh)
 	now := time.Now()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "PROFILE\tTOOL\tACCOUNT\tPLAN\tTOKEN\tLIMIT\tCONFIG DIR")
@@ -720,6 +754,9 @@ func cmdStatus(cfg *config.Config, args []string) error {
 	if !cfg.AutoSwitch {
 		fmt.Println("\nauto_switch is off: aswap records limits but does not switch.")
 	}
+	if expired && !offline {
+		fmt.Println("\nAn expired token was not refreshed: Claude Code or aswap serve refreshes it on\nnext use. `aswap status --refresh` refreshes it now, which rotates the refresh\ntoken and can sign out a Claude Code session that is already running.")
+	}
 	if offline {
 		fmt.Println("\ntoken check skipped (--offline): TOKEN only shows the stored expiry.")
 	}
@@ -727,8 +764,10 @@ func cmdStatus(cfg *config.Config, args []string) error {
 }
 
 // tokenStates reads the Claude Code login of every profile and, unless
-// offline, asks the API whether it is still accepted.
-func tokenStates(cfg *config.Config, offline bool) map[string]string {
+// offline, asks the API whether it is still accepted. Expired tokens are
+// only refreshed when refresh is set; expired reports whether one was
+// left alone.
+func tokenStates(cfg *config.Config, offline, refresh bool) (states map[string]string, expired bool) {
 	var dirs []string
 	for _, p := range cfg.Profiles {
 		if p.Kind() == config.Claude {
@@ -737,24 +776,28 @@ func tokenStates(cfg *config.Config, offline bool) map[string]string {
 	}
 	out := map[string]string{}
 	if len(dirs) == 0 {
-		return out
+		return out, false
 	}
 	store := claudeoauth.NewStore(dirs...)
+	store.ReadOnly = !refresh
 	if offline {
 		for _, dir := range dirs {
 			out[dir] = store.SignedIn(dir).Describe()
 		}
-		return out
+		return out, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	for _, st := range store.States(ctx) {
 		out[st.Dir] = st.Describe()
+		if st.SignedIn && !st.Checked {
+			expired = true
+		}
 	}
-	return out
+	return out, expired
 }
 
-const statusHelp = `aswap status [--offline]
+const statusHelp = `aswap status [--offline | --refresh]
 
   PROFILE     name from ~/.aswap/config.json
   TOOL        claude, codex or opencode
@@ -767,7 +810,12 @@ const statusHelp = `aswap status [--offline]
   LIMIT       account-wide limit aswap has recorded
   CONFIG DIR  config directory the tool uses for this profile
 
---offline skips the API call and only shows the stored expiry.`
+--offline skips the API call and only shows the stored expiry.
+
+An expired token is not refreshed: refreshing rotates the refresh token,
+and a Claude Code session that is already running still holds the old
+one. Claude Code and aswap serve refresh it on next use. --refresh does
+it now and reports a refresh token that no longer works.`
 
 func orDefault(s, d string) string {
 	if s == "" {
@@ -1036,7 +1084,11 @@ func claudeDirs(cfg *config.Config) []string {
 // does, so a Claude Code login counts as a credential here too.
 func resolverFor(cfg *config.Config) *proxy.Resolver {
 	r := proxy.NewResolver(cfg.Providers)
-	r.TrackClaudeLogins(claudeoauth.NewStore(claudeDirs(cfg)...))
+	// Only looking: refreshing here would rotate the refresh token out
+	// from under a running Claude Code session.
+	store := claudeoauth.NewStore(claudeDirs(cfg)...)
+	store.ReadOnly = true
+	r.TrackClaudeLogins(store)
 	return r
 }
 

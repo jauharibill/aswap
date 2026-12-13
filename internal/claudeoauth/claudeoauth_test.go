@@ -170,3 +170,88 @@ func TestNewestPicksTheCurrentLogin(t *testing.T) {
 		t.Fatalf("newest(x, nil) = %v", got)
 	}
 }
+
+// A read-only store (aswap status, aswap set) never refreshes: that would
+// rotate the refresh token out from under a running Claude Code session.
+func TestReadOnlyStoreNeverRefreshes(t *testing.T) {
+	expired := t.TempDir()
+	writeCred(t, expired, "oat-expired", "refresh-1", time.Now().Add(-time.Hour))
+	rejected := t.TempDir()
+	writeCred(t, rejected, "oat-rejected", "refresh-2", time.Now().Add(time.Hour))
+	api, seen := probeServer(t, http.StatusUnauthorized)
+	refreshes := 0
+	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshes++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "oat-new", "refresh_token": "refresh-new", "expires_in": 3600,
+		})
+	}))
+	defer token.Close()
+
+	store := NewStore(expired, rejected)
+	store.API = api.URL
+	store.TokenURL = token.URL
+	store.ReadOnly = true
+	states := store.States(context.Background())
+	if refreshes != 0 {
+		t.Fatalf("read-only store refreshed %d time(s)", refreshes)
+	}
+	byDir := map[string]State{}
+	for _, st := range states {
+		byDir[st.Dir] = st
+	}
+	if st := byDir[expired]; st.Checked || !strings.HasPrefix(st.Describe(), "expired ") {
+		t.Fatalf("expired login = %+v (%q), want an unchecked expired login", st, st.Describe())
+	}
+	if st := byDir[rejected]; st.Valid || !strings.Contains(st.Describe(), "rejected") {
+		t.Fatalf("rejected login = %q", st.Describe())
+	}
+	for _, tok := range *seen {
+		if tok == "oat-expired" {
+			t.Fatal("an expired token was probed")
+		}
+	}
+	if !store.Available() {
+		t.Fatal("an expired login with a refresh token must still count as available")
+	}
+	if refreshes != 0 {
+		t.Fatalf("Available refreshed %d time(s)", refreshes)
+	}
+	for _, dir := range []string{expired, rejected} {
+		b, _ := os.ReadFile(filepath.Join(dir, ".credentials.json"))
+		if strings.Contains(string(b), "oat-new") {
+			t.Fatalf("read-only store rewrote %s", dir)
+		}
+	}
+}
+
+// After a rejected token is replaced, the state shows the new login's
+// expiry, not the old one's.
+func TestStatesReportsTheRefreshedExpiry(t *testing.T) {
+	dir := t.TempDir()
+	writeCred(t, dir, "oat-old", "refresh-1", time.Now().Add(-30*time.Second).Add(2*time.Minute))
+	api, _ := probeServer(t, 0)
+	api.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.Header.Get("Authorization"), "oat-new") {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	token := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "oat-new", "refresh_token": "refresh-2", "expires_in": 8 * 3600,
+		})
+	}))
+	defer token.Close()
+	store := NewStore(dir)
+	store.API = api.URL
+	store.TokenURL = token.URL
+	states := store.States(context.Background())
+	if len(states) != 1 || !states[0].Valid {
+		t.Fatalf("states = %+v", states)
+	}
+	if until := time.Until(states[0].ExpiresAt); until < 7*time.Hour {
+		t.Fatalf("expiry = %v from now, want the refreshed token's (~8h)", until)
+	}
+}

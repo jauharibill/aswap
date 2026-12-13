@@ -403,3 +403,20 @@ func TestRoundRobinWithoutKeysSaysSo(t *testing.T) {
 		t.Fatalf("unknown model err = %v", err)
 	}
 }
+
+// A provider with a key but only model patterns gives round-robin no
+// target; the message must say why instead of being empty.
+func TestNoKeyMessageNamesProvidersWithoutADefaultModel(t *testing.T) {
+	t.Setenv("PATTERN_KEY", "sk-test")
+	r := NewResolver([]config.Provider{
+		{Name: "pat", Type: "openai", BaseURL: "https://pat.test/v1", APIKeyEnv: "PATTERN_KEY", Models: []string{"gpt-*"}},
+	})
+	r.TrackClaudeLogins(stubLogins(false))
+	if len(r.Aliases()) != 0 {
+		t.Skipf("round-robin has targets here: %v", r.Aliases())
+	}
+	msg := r.NoKeyMessage()
+	if msg == "" || !strings.Contains(msg, "pat") || !strings.Contains(msg, "default_model") {
+		t.Fatalf("message = %q, want it to name pat and default_model", msg)
+	}
+}
