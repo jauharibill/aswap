@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aswap: switch Claude Code accounts at the usage limit, and a local proxy for your agents</title>
+<meta name="description" content="aswap moves a Claude Code, Codex or OpenCode session to your next account when one hits its limit, and serves your subscriptions and API keys to pi, opencode, Codex and Claude Code through one local proxy.">
+<link rel="canonical" href="https://aswap.bill.web.id/">
+<meta name="theme-color" content="#18181B">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="aswap">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="aswap: keep working when Claude Code hits its limit">
+<meta property="og:description" content="Same session, next account. Plus a local proxy that puts your subscription first and your API keys behind it, for pi, opencode, Codex and Claude Code.">
+<meta property="og:url" content="https://aswap.bill.web.id/">
+<meta property="og:image" content="https://aswap.bill.web.id/assets/og-image.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="aswap: Claude Code hits its 5-hour limit and aswap continues the same session on the next account">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script src="/copy.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="/">aswap</a>
+  <nav aria-label="Sections">
+    <a href="#install">Install</a>
+    <a href="#switch">Switching</a>
+    <a href="#proxy">Proxy</a>
+    <a href="#agents">pi &amp; opencode</a>
+    <a href="https://github.com/jauharibill/aswap">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="hero-text">
+      <p class="eyebrow">Claude Code · Codex CLI · OpenCode · pi</p>
+      <h1>Keep working when Claude Code hits its limit</h1>
+      <p class="lede">When one of your accounts reaches its 5-hour or weekly limit, aswap continues
+        the same session on the next one. Its local proxy also lets pi, opencode, Codex and
+        Claude Code share your subscription first and your API keys after it.</p>
+      <p class="cta">
+        <a class="btn primary" href="#install">Install</a>
+        <a class="btn" href="https://github.com/jauharibill/aswap">GitHub</a>
+        <a class="btn ghost" href="https://github.com/jauharibill/aswap/releases/latest">v0.10.0 · MIT</a>
+      </p>
+    </div>
+    <figure class="stage">
+      <img src="/assets/demo.svg" width="900" height="370" fetchpriority="high"
+        alt="Claude Code reports the 5-hour limit; aswap records the reset time and resumes the same session on the account named work">
+      <figcaption class="demo-note">Accounts and session id are made up. The aswap lines are what it prints.</figcaption>
+    </figure>
+  </section>
+
+  <section class="install" id="install">
+    <div class="paste">
+      <h2>Install</h2>
+      <p>With Homebrew, on macOS or Linux:</p>
+      <pre><code>brew install jauharibill/tap/aswap</code></pre>
+      <p>Or with Go:</p>
+      <pre><code>go install github.com/jauharibill/aswap/cmd/aswap@latest</code></pre>
+      <p class="small">Archives for macOS and Linux are on the
+        <a href="https://github.com/jauharibill/aswap/releases/latest">releases page</a>.
+        Later, <code>aswap update</code> installs a new release the same way.</p>
+    </div>
+    <div class="paste plain">
+      <h2>First run</h2>
+      <pre><code>aswap init        # your current login is "main"
+aswap add work    # sign in to another account of yours
+aswap status      # who is limited, until when
+aswap run         # use instead of claude</code></pre>
+      <p class="small">Use only accounts that belong to you. Anthropic and OpenAI forbid sharing
+        accounts, and rotating them to get around limits can get them flagged. Set
+        <code>"auto_switch": false</code> to only record limits and switch by hand.</p>
+    </div>
+  </section>
+
+  <section class="block" id="switch">
+    <h2>Same session, next account</h2>
+    <div class="facts">
+      <div><dt>Watches the session</dt><dd>aswap reads the transcript Claude Code writes. When it records
+        <code>usage_limit_reached</code>, aswap saves the reset time and stops claude.</dd></div>
+      <div><dt>Resumes where you were</dt><dd>It starts <code>claude --resume &lt;session&gt;</code> on the
+        next account with your flags. Your first prompt is not sent twice.</dd></div>
+      <div><dt>One setup for every account</dt><dd>Settings, <code>CLAUDE.md</code>, skills, plugins, MCP
+        servers and transcripts are shared, so each account behaves the same.</dd></div>
+      <div><dt>Codex and OpenCode too</dt><dd><code>aswap codex</code> and <code>aswap opencode</code>
+        do the same for those tools, each with its own accounts.</dd></div>
+    </div>
+  </section>
+
+  <section class="block" id="proxy">
+    <h2>One local proxy, subscription first</h2>
+    <p><code>aswap serve</code> listens on <code>127.0.0.1:8787</code> and speaks both the OpenAI
+      (<code>/v1/chat/completions</code>, <code>/v1/responses</code>) and the Anthropic
+      (<code>/v1/messages</code>) API. It forwards each request to the upstream that owns the model,
+      with credentials from your Claude Code login, your environment or aswap's own config.
+      Keys sent by a client are never forwarded.</p>
+    <div class="split">
+      <div>
+        <h3>The <code>round-robin</code> model has two tiers</h3>
+        <ol class="tiers">
+          <li><b>Subscription.</b> Requests rotate across your Claude Code logins.</li>
+          <li><b>API keys.</b> Only when every login failed or is rate limited, the request goes to
+            your API-key providers, which rotate among themselves.</li>
+        </ol>
+        <p>A login that answered <code>429</code> is skipped until the reset time it announced,
+          so the fallback costs no extra round trip. <code>--priority N</code> moves a provider to
+          another tier; lower is tried first.</p>
+      </div>
+      <pre class="banner"><code>Aliases (rotate inside a tier; the next tier
+only when the one above fails or is limited):
+  round-robin  1. subscription  claude/claude-opus-5-5
+               2. api key       sumopod/deepseek-v4.1-flash
+                                aihubmix/gemini-3-pro</code></pre>
+    </div>
+    <h3>Add a provider</h3>
+    <pre><code>aswap provider add sumopod --url https://ai.sumopod.com --key sk-…
+aswap provider add sumopod --pick      # choose the default and routed models from the upstream
+aswap provider list                    # TIER column shows where each one sits
+aswap serve --daemon                   # later: aswap serve --restart</code></pre>
+    <p class="small">The key stays in <code>~/.aswap/config.json</code>, readable only by you. A provider
+      joins <code>round-robin</code> once it names a default model. A request for
+      <code>sumopod/glm-5.3</code> goes to that provider directly.</p>
+  </section>
+
+  <section class="block" id="agents">
+    <h2>Point your agent at it</h2>
+    <p><code>aswap set</code> writes the proxy URL and its client token into the agent's own
+      config, so nothing needs exporting. <code>aswap unset</code> takes it out again.</p>
+    <pre><code>aswap set pi          # ~/.pi/agent/models.json, default model aswap/round-robin
+aswap set opencode    # ~/.config/opencode/opencode.json, provider aswap
+aswap set codex       # ~/.codex/config.toml
+aswap set claude      # ~/.claude/settings.json</code></pre>
+    <div class="shots">
+      <figure class="shot">
+        <img src="/assets/pi.webp" width="788" height="637" loading="lazy" decoding="async"
+          alt="pi running with model aswap/round-robin; the answer came from the Claude subscription through aswap serve">
+        <figcaption><b>pi</b> with <code>aswap/round-robin</code>, answered by the Claude subscription.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/opencode.webp" width="788" height="166" loading="lazy" decoding="async"
+          alt="opencode running with model aswap/round-robin through aswap serve">
+        <figcaption><b>opencode</b> with <code>aswap/round-robin</code>, through the same proxy.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2>Good to know</h2>
+    <dl class="facts">
+      <div><dt>Runs on your machine</dt><dd>A single Go binary for macOS and Linux. The proxy binds to
+        localhost and checks a client token kept in <code>~/.aswap/proxy_token</code>.</dd></div>
+      <div><dt>Your own accounts only</dt><dd>aswap never shares a login. It uses the Claude Code logins
+        and keys already on this machine.</dd></div>
+      <div><dt>Account switching needs no proxy</dt><dd><code>aswap run</code> starts the official
+        <code>claude</code> binary and only reads its logs. The proxy is a separate command.</dd></div>
+      <div><dt>Everything else</dt><dd>Limits, OpenCode notes and how it works are in the
+        <a href="https://github.com/jauharibill/aswap#readme">README</a>.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>aswap is MIT licensed and made by <a href="https://bill.web.id">Bill Tanthowi Jauhari</a>.
+    Also by me: <a href="https://tokmon.bill.web.id">tokmon</a>, AI token usage in your terminal.</p>
+  <p>Not affiliated with Anthropic, OpenAI or the OpenCode project. Claude and Claude Code are
+    trademarks of Anthropic; Codex is a trademark of OpenAI.</p>
+</footer>
+</body>
+</html>

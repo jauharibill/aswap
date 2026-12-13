@@ -1,0 +1,18 @@
+# aswap
+
+> CLI that keeps Claude Code, Codex CLI and OpenCode working across several of your own accounts: when one hits its 5-hour or weekly limit, aswap resumes the same session on the next account. It also runs a local API proxy (`aswap serve`) that speaks the OpenAI and Anthropic wire formats, serving your Claude Code logins first and your API-key providers after them.
+
+Install with `brew install jauharibill/tap/aswap` (macOS or Linux) or `go install github.com/jauharibill/aswap/cmd/aswap@latest`. Use only accounts that belong to you.
+
+## Docs
+
+- [README](https://github.com/jauharibill/aswap/blob/main/README.md): install, account switching, Codex and OpenCode, the local proxy and its two-tier `round-robin`, limits, updates
+- [Source](https://github.com/jauharibill/aswap)
+- [Releases](https://github.com/jauharibill/aswap/releases/latest)
+
+## Proxy in short
+
+- `aswap serve --daemon` listens on `127.0.0.1:8787`; a client token lives in `~/.aswap/proxy_token`.
+- `aswap provider add <name> --url <base> --key <key> --pick` stores an upstream key in `~/.aswap/config.json`.
+- `aswap set pi | opencode | codex | claude` points that agent at the proxy; `aswap unset` undoes it.
+- Model `round-robin` rotates across Claude Code logins first, then across API-key providers.

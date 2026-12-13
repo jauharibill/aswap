@@ -4,6 +4,7 @@
 [![Homebrew](https://img.shields.io/badge/homebrew-jauharibill%2Ftap%2Faswap-orange)](https://github.com/jauharibill/homebrew-tap)
 [![Go](https://img.shields.io/github/go-mod/go-version/jauharibill/aswap)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Website](https://img.shields.io/badge/website-aswap.bill.web.id-E3A57C)](https://aswap.bill.web.id)
 
 **aswap** is a small CLI that runs [Claude Code](https://code.claude.com/docs/en/overview),
 the [Codex CLI](https://developers.openai.com/codex/cli) and
@@ -58,9 +59,11 @@ again. aswap does that for you, as soon as the limit appears.
   `aswap codex …` and `aswap opencode …` do the same for the other two tools.
 - **Update check and self-update**: tells you when a new aswap release is out,
   without slowing down startup. `aswap update` installs it.
-- **Local API proxy with your own keys**: `aswap serve` speaks both the OpenAI
-  and the Anthropic wire format; `aswap provider add` keeps an upstream's API
-  key on this machine instead of in an environment variable.
+- **Local API proxy with your subscription first**: `aswap serve` speaks both
+  the OpenAI and the Anthropic wire format. Model `round-robin` rotates across
+  your Claude Code logins and only falls back to API-key providers when they
+  fail or are rate limited. `aswap set` points pi, opencode, Codex and Claude
+  Code at it without any environment variables.
 - macOS and Linux, a single Go binary, installable with Homebrew.
   (OpenCode support also needs the `sqlite3` command, to read its session
   database.)
@@ -157,9 +160,47 @@ use).
 
 `round-robin` has two tiers. Requests rotate across your Claude Code logins
 first; only when they fail or are rate limited does a request fall back to
-the API-key providers, which rotate among themselves. A limited login is
-skipped until its reset time. `--priority N` on `aswap provider add` moves a
-provider to another tier (lower is tried first).
+the API-key providers, which rotate among themselves. A login that answered
+`429` is skipped until the reset time it announced (`Retry-After`, or
+`anthropic-ratelimit-unified-reset`, capped at 6 hours), so the fallback
+costs no extra request. `aswap serve` prints the tiers it will use:
+
+```
+Aliases (rotate inside a tier; the next tier only when the one above fails or is limited):
+  round-robin  1. subscription  claude/claude-opus-5-5
+               2. api key       sumopod/deepseek-v4.1-flash-1017, aihubmix/gemini-3-pro
+```
+
+`aswap provider list` shows the same in its `TIER` column. `--priority N` on
+`aswap provider add` moves a provider to another tier (lower is tried first,
+`0` resets to the default), so an API key can be preferred on purpose:
+
+```sh
+aswap provider add sumopod --priority 1   # API keys first
+aswap provider add sumopod --priority 0   # back to subscriptions first
+```
+
+### Point an agent at the proxy
+
+`aswap set` writes the proxy URL and its client token into the agent's own
+config, so nothing has to be exported. `aswap unset` takes it out again.
+
+```sh
+aswap set pi           # ~/.pi/agent/models.json, default model aswap/round-robin
+aswap set opencode     # ~/.config/opencode/opencode.json, provider aswap
+aswap set codex        # ~/.codex/config.toml, model_providers.aswap
+aswap set claude       # ~/.claude/settings.json, ANTHROPIC_BASE_URL and token
+aswap set claude --model sumopod/glm-5.3   # or ask for one model directly
+```
+
+pi with `aswap/round-robin`: the answer comes from the Claude Code login, and
+the status bar shows the provider and model it used.
+
+![pi running with model aswap/round-robin through aswap serve](docs/screenshots/pi.png)
+
+opencode goes through the same proxy:
+
+![opencode run with model aswap/round-robin through aswap serve](docs/screenshots/opencode.png)
 
 Providers are read when the daemon starts, so after changing one:
 

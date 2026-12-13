@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://aswap.bill.web.id/sitemap.xml
