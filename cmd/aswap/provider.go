@@ -39,6 +39,8 @@ Options for add:
   --default-model M   model this provider serves for the round-robin alias
   --pick              ask the upstream for its model list and choose from it
                       (fills --default-model and --models)
+  --priority N        round-robin tier: lower is tried first (default 1
+                      for a subscription login, 2 for an API key; 0 resets)
   --header "K: V"     extra request header (repeatable)
 
 Examples:
@@ -79,6 +81,7 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 	existed := false
 	setType := false
 	pick := false
+	setPriority := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		var err error
@@ -102,6 +105,15 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 			}
 		case a == "--default-model" || strings.HasPrefix(a, "--default-model="):
 			p.DefaultModel, err = flagValue(a, args, &i)
+		case a == "--priority" || strings.HasPrefix(a, "--priority="):
+			var v string
+			if v, err = flagValue(a, args, &i); err == nil {
+				p.Priority, err = strconv.Atoi(v)
+				setPriority = true
+				if err == nil && p.Priority < 0 {
+					err = errors.New("--priority is 1 or more (lower is tried first), or 0 for the default")
+				}
+			}
 		case a == "--pick":
 			pick = true
 		case a == "--header" || strings.HasPrefix(a, "--header="):
@@ -166,6 +178,9 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 		if p.DefaultModel != "" {
 			merged.DefaultModel = p.DefaultModel
 		}
+		if setPriority {
+			merged.Priority = p.Priority
+		}
 		for k, v := range p.Headers {
 			if merged.Headers == nil {
 				merged.Headers = map[string]string{}
@@ -213,13 +228,14 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 	fmt.Printf("aswap provider %s: %s\n  type    %s\n  url     %s\n", verb(existed), name, got.Dialect(), got.BaseURL)
 	fmt.Printf("  key     %s\n", keyState(got))
 	if len(got.Models) > 0 {
-		fmt.Printf("  models  %s\n", strings.Join(got.Models, ", "))
+		fmt.Printf("  models  %s\n", shortList(got.Models, 8))
 	} else {
 		fmt.Printf("  models  none: only an explicit %s/<model> request reaches this provider\n", name)
 	}
 	if got.DefaultModel != "" {
 		fmt.Printf("  default %s\n", got.DefaultModel)
 	}
+	fmt.Printf("  tier    %s\n", tierState(got))
 	if len(got.Keys()) == 0 && got.Auth != config.AuthClaudeOAuth {
 		if envs := got.KeyEnvNames(); len(envs) > 0 {
 			fmt.Fprintf(os.Stderr, "note: %s reads its key from %s; export it before starting aswap serve\n",
@@ -246,7 +262,7 @@ func providerList(cfg *config.Config) {
 		builtin[p.Name] = true
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tTYPE\tBASE URL\tKEY\tMODELS\tORIGIN")
+	fmt.Fprintln(tw, "NAME\tTYPE\tTIER\tBASE URL\tKEY\tMODELS\tORIGIN")
 	for _, p := range proxy.MergeProviders(cfg.Providers) {
 		origin := "built-in"
 		switch {
@@ -255,15 +271,34 @@ func providerList(cfg *config.Config) {
 		case configured[p.Name]:
 			origin = "config"
 		}
-		models := strings.Join(p.Models, ", ")
-		if models == "" {
-			models = "-"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Dialect(), p.BaseURL, keyState(p), models, origin)
+		models := shortList(p.Models, 4)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Dialect(), tierState(p), p.BaseURL, keyState(p), models, origin)
 	}
 	_ = tw.Flush()
 	fmt.Println("\nAdd one: aswap provider add <name> --url URL --key KEY [--models LIST]")
 	fmt.Println("Keys live in \"providers\" in " + configPathForDisplay() + ", readable only by you.")
+}
+
+// shortList joins the first n names and counts the rest, so one
+// provider with dozens of models keeps the table readable.
+func shortList(names []string, n int) string {
+	if len(names) == 0 {
+		return "-"
+	}
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(names[:n], ", "), len(names)-n)
+}
+
+// tierState says where a provider sits in round-robin: the subscription
+// tier is tried before any API key.
+func tierState(p config.Provider) string {
+	label := config.TierLabel(p.Tier())
+	if p.Priority > 0 {
+		label += " (explicit)"
+	}
+	return label
 }
 
 func providerRemove(cfg *config.Config, args []string) (int, error) {

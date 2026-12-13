@@ -255,11 +255,15 @@ Code login already on this machine, refreshing it as needed, and rotates
 across every Claude Code profile under ~/.aswap/profiles when one is rate
 limited. API keys still work and are used for the other providers.
 
-The model name "round-robin" is built in: every new client request goes
-to the next provider that has a key (or a subscription login), and a
-failing target falls through to the next one. A request without a model
-also uses "round-robin". Add your own lists with "proxy_aliases" in
-config.json.
+The model name "round-robin" is built in and works in two tiers:
+  1. subscription  Claude Code logins, rotated per request
+  2. api key       providers with a key, rotated per request
+Every request starts on the subscription tier and only falls back to an
+API key when the logins fail or are rate limited. A limited login is
+skipped until the reset it announced, so the fallback costs no extra
+round trip. Move a provider with --priority on "aswap provider add"
+(lower is tried first). A request without a model also uses
+"round-robin". Add your own lists with "proxy_aliases" in config.json.
 
   Claude Code:   ANTHROPIC_BASE_URL=http://127.0.0.1:8787
                  ANTHROPIC_AUTH_TOKEN=<token>
@@ -454,8 +458,8 @@ func cmdInit() error {
 Add another account with:  aswap add <name>
 
 Local model proxy (optional):  aswap serve
-  http://127.0.0.1:8787, model "round-robin" rotates across the
-  providers whose API keys are in your environment.
+  http://127.0.0.1:8787, model "round-robin" uses your Claude Code logins
+  first and falls back to the providers whose API keys you added.
 
 Note: use only accounts that are yours. Anthropic's terms do not allow
 sharing accounts, and switching accounts to get around usage limits can

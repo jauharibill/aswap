@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,7 +34,14 @@ type Server struct {
 
 	counters      map[string]*atomic.Uint64
 	aliasCounters sync.Map // alias name -> *atomic.Uint64
-	claude        *claudeoauth.Store
+
+	// cooling holds keys that answered 429, until their limit resets,
+	// so a limited account is not asked again on every request before
+	// the fallback tier is reached.
+	coolMu  sync.Mutex
+	cooling map[string]time.Time
+	now     func() time.Time
+	claude  *claudeoauth.Store
 }
 
 // NewServer builds a server for the given provider configuration.
@@ -52,6 +61,8 @@ func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
 		},
 		Logf:     logf,
 		counters: map[string]*atomic.Uint64{},
+		cooling:  map[string]time.Time{},
+		now:      time.Now,
 		claude:   claudeoauth.NewStore(),
 	}
 	s.Resolver.TrackClaudeLogins(s.claude)
@@ -251,7 +262,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, clientDialect, p
 			continue
 		}
 		url := t.Provider.Endpoint(upstreamPathFor(clientDialect, t.Provider, path))
-		resp, err = s.attempt(r.Context(), t.Provider, url, upstreamBody, head.Stream, r)
+		resp, err = s.attempt(r.Context(), t.Provider, url, upstreamBody, head.Stream, r, ti < len(targets)-1)
 		if err != nil {
 			lastErr = err
 			continue
@@ -278,7 +289,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, clientDialect, p
 	defer resp.Body.Close()
 
 	if s.Verbose {
-		s.Logf("%s %s (%s) -> %s %d in %s", r.Method, head.Model, head.Stream, p.Name, resp.StatusCode, time.Since(start).Round(time.Millisecond))
+		mode := "json"
+		if head.Stream {
+			mode = "stream"
+		}
+		s.Logf("%s %s (%s) -> %s %d in %s", r.Method, head.Model, mode, p.Name, resp.StatusCode, time.Since(start).Round(time.Millisecond))
 	}
 
 	if resp.StatusCode >= 400 {
@@ -344,18 +359,43 @@ func (s *Server) plan(name string) ([]Target, string, error) {
 		if err != nil {
 			return nil, name, err
 		}
-		start := int(s.aliasCounter(name).Add(1) - 1)
-		rotated := make([]Target, 0, len(targets))
-		for i := range targets {
-			rotated = append(rotated, targets[(start+i)%len(targets)])
-		}
-		return rotated, name, nil
+		return s.rotateTiers(name, targets), name, nil
 	}
 	p, model, err := s.Resolver.Resolve(name)
 	if err != nil {
 		return nil, "", err
 	}
 	return []Target{{Provider: p, Model: model, Target: name}}, "", nil
+}
+
+// rotateTiers rotates the targets inside each priority tier, then joins
+// the tiers in order: the next subscription login first, then the next
+// API key, then any further priority. A tier with one target always
+// starts there; a tier with many spreads requests across them.
+func (s *Server) rotateTiers(alias string, targets []Target) []Target {
+	var tiers []int
+	seen := map[int]bool{}
+	for _, t := range targets {
+		if tier := t.Provider.Tier(); !seen[tier] {
+			seen[tier] = true
+			tiers = append(tiers, tier)
+		}
+	}
+	sort.Ints(tiers)
+	out := make([]Target, 0, len(targets))
+	for _, tier := range tiers {
+		var group []Target
+		for _, u := range targets {
+			if u.Provider.Tier() == tier {
+				group = append(group, u)
+			}
+		}
+		start := int(s.aliasCounter(fmt.Sprintf("%s#%d", alias, tier)).Add(1) - 1)
+		for i := range group {
+			out = append(out, group[(start+i)%len(group)])
+		}
+	}
+	return out
 }
 
 // resolveFirst resolves a name without advancing any rotation; the first
@@ -400,9 +440,12 @@ func (s *Server) aliasCounter(name string) *atomic.Uint64 {
 	return v.(*atomic.Uint64)
 }
 
-// attempt sends the request to one provider, trying each of its keys.
-func (s *Server) attempt(ctx context.Context, p config.Provider, url string, body []byte, stream bool, orig *http.Request) (*http.Response, error) {
-	keys, oauth, err := s.credentials(p)
+// attempt sends the request to one provider, trying each of its keys in
+// rotation. Keys still cooling down from a 429 are skipped; when every
+// key is cooling and another target follows, the provider is passed over
+// without a request so the next tier answers at once.
+func (s *Server) attempt(ctx context.Context, p config.Provider, url string, body []byte, stream bool, orig *http.Request, more bool) (*http.Response, error) {
+	all, oauth, err := s.credentials(p)
 	if err != nil {
 		return nil, err
 	}
@@ -410,9 +453,20 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 	if c := s.counters[p.Name]; c != nil {
 		startAt = int(c.Add(1) - 1)
 	}
+	rotated := make([]string, 0, len(all))
+	for i := range all {
+		rotated = append(rotated, all[(startAt+i)%len(all)])
+	}
+	keys, until := s.notCooling(rotated)
+	if len(keys) == 0 {
+		if more {
+			return nil, fmt.Errorf("%s: rate limited until %s", p.Name, until.Local().Format("15:04"))
+		}
+		keys = rotated
+	}
 	var lastErr error
 	for i := 0; i < len(keys); i++ {
-		key := keys[(startAt+i)%len(keys)]
+		key := keys[i]
 		attemptStart := time.Now()
 		resp, err := s.do(ctx, p, key, url, body, stream, orig)
 		if err == nil && oauth && resp.StatusCode == http.StatusUnauthorized {
@@ -430,6 +484,9 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 			}
 			continue
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			s.cool(key, resp.Header)
+		}
 		if !retryableStatus(resp.StatusCode) || i == len(keys)-1 {
 			return resp, nil
 		}
@@ -440,6 +497,55 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 		}
 	}
 	return nil, lastErr
+}
+
+// cool remembers that key is rate limited until the reset the upstream
+// announced: Retry-After (seconds or a date), or Anthropic's
+// anthropic-ratelimit-unified-reset (unix seconds). Without either, one
+// minute.
+func (s *Server) cool(key string, h http.Header) {
+	now := s.now()
+	until := now.Add(time.Minute)
+	if v := h.Get("anthropic-ratelimit-unified-reset"); v != "" {
+		if sec, err := strconv.ParseInt(v, 10, 64); err == nil && sec > now.Unix() {
+			until = time.Unix(sec, 0)
+		}
+	} else if v := h.Get("Retry-After"); v != "" {
+		if sec, err := strconv.Atoi(v); err == nil && sec > 0 {
+			until = now.Add(time.Duration(sec) * time.Second)
+		} else if t, err := http.ParseTime(v); err == nil && t.After(now) {
+			until = t
+		}
+	}
+	// A wrong reset must not shelve a key for days.
+	if max := now.Add(6 * time.Hour); until.After(max) {
+		until = max
+	}
+	s.coolMu.Lock()
+	s.cooling[key] = until
+	s.coolMu.Unlock()
+}
+
+// notCooling returns the keys that are not rate limited, in order, and
+// the earliest reset among the ones that are.
+func (s *Server) notCooling(keys []string) ([]string, time.Time) {
+	now := s.now()
+	s.coolMu.Lock()
+	defer s.coolMu.Unlock()
+	var out []string
+	var first time.Time
+	for _, k := range keys {
+		until, ok := s.cooling[k]
+		if ok && now.Before(until) {
+			if first.IsZero() || until.Before(first) {
+				first = until
+			}
+			continue
+		}
+		delete(s.cooling, k)
+		out = append(out, k)
+	}
+	return out, first
 }
 
 // keyName numbers keys in logs without revealing them.
@@ -712,10 +818,21 @@ func (s *Server) Summary(ctx context.Context) string {
 		fmt.Fprintf(&b, "\nWarning: %s\n", s.Resolver.NoKeyMessage())
 	}
 	if len(names) > 0 {
-		b.WriteString("\nAliases (next target per request, falls through on failure):\n")
+		b.WriteString("\nAliases (rotate inside a tier; the next tier only when the one above fails or is limited):\n")
 		for _, name := range names {
-			targets, _ := s.Resolver.AliasTargets(name)
-			fmt.Fprintf(&b, "  %-12s -> %s\n", name, strings.Join(targets, ", "))
+			groups, err := s.Resolver.AliasTargetsByTier(name)
+			if err != nil || len(groups) == 0 {
+				targets, _ := s.Resolver.AliasTargets(name)
+				fmt.Fprintf(&b, "  %-12s -> %s\n", name, strings.Join(targets, ", "))
+				continue
+			}
+			for i, g := range groups {
+				label := name
+				if i > 0 {
+					label = ""
+				}
+				fmt.Fprintf(&b, "  %-12s %d. %-13s %s\n", label, i+1, config.TierLabel(g.Tier), strings.Join(g.Targets, ", "))
+			}
 		}
 	}
 	return b.String()

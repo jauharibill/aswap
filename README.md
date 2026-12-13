@@ -155,6 +155,12 @@ aswap provider add aihubmix --pick # choose the default and the routed models
 for) and `--models` (the names an explicit `aihubmix/<model>` request may
 use).
 
+`round-robin` has two tiers. Requests rotate across your Claude Code logins
+first; only when they fail or are rate limited does a request fall back to
+the API-key providers, which rotate among themselves. A limited login is
+skipped until its reset time. `--priority N` on `aswap provider add` moves a
+provider to another tier (lower is tried first).
+
 Providers are read when the daemon starts, so after changing one:
 
 ```sh

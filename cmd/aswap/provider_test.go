@@ -361,3 +361,43 @@ func TestProviderModelsPrintsTheList(t *testing.T) {
 		t.Fatalf("rc=%d err=%v, want a refusal", rc, err)
 	}
 }
+
+func TestProviderAddPriorityMovesTierAndResets(t *testing.T) {
+	providerTestHome(t)
+	cfg := &config.Config{}
+	add := func(args ...string) {
+		t.Helper()
+		captureStdout(t, func() {
+			if rc, err := cmdProvider(cfg, append([]string{"add"}, args...)); rc != 0 || err != nil {
+				t.Fatalf("rc=%d err=%v", rc, err)
+			}
+		})
+	}
+	add("mine", "--url", "https://m.test/v1", "--key", "sk-m", "--priority", "3")
+	if got := reloadConfig(t).Providers[0]; got.Priority != 3 || got.Tier() != 3 {
+		t.Fatalf("provider = %+v", got)
+	}
+	add("mine", "--default-model", "m-1")
+	if got := reloadConfig(t).Providers[0]; got.Priority != 3 {
+		t.Fatalf("an update without --priority dropped it: %+v", got)
+	}
+	add("mine", "--priority", "0")
+	if got := reloadConfig(t).Providers[0]; got.Priority != 0 || got.Tier() != config.TierAPIKey {
+		t.Fatalf("--priority 0 should reset to the API-key tier: %+v", got)
+	}
+	if rc, err := cmdProvider(cfg, []string{"add", "mine", "--priority", "-1"}); err == nil || rc == 0 {
+		t.Fatalf("rc=%d err=%v, want a negative priority refused", rc, err)
+	}
+}
+
+func TestShortList(t *testing.T) {
+	if got := shortList(nil, 3); got != "-" {
+		t.Fatalf("empty = %q", got)
+	}
+	if got := shortList([]string{"a", "b"}, 3); got != "a, b" {
+		t.Fatalf("short = %q", got)
+	}
+	if got := shortList([]string{"a", "b", "c", "d", "e"}, 2); got != "a, b, +3 more" {
+		t.Fatalf("long = %q", got)
+	}
+}

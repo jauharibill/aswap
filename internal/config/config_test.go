@@ -304,3 +304,20 @@ func TestProviderDialectAndEndpoint(t *testing.T) {
 		t.Errorf("endpoint = %q", got)
 	}
 }
+
+func TestProviderTier(t *testing.T) {
+	if got := (Provider{Auth: AuthClaudeOAuth}).Tier(); got != TierSubscription {
+		t.Fatalf("subscription tier = %d", got)
+	}
+	if got := (Provider{APIKey: "k"}).Tier(); got != TierAPIKey {
+		t.Fatalf("api key tier = %d", got)
+	}
+	if got := (Provider{Auth: AuthClaudeOAuth, Priority: 5}).Tier(); got != 5 {
+		t.Fatalf("explicit tier = %d", got)
+	}
+	for tier, want := range map[int]string{TierSubscription: "subscription", TierAPIKey: "api key", 7: "priority 7"} {
+		if got := TierLabel(tier); got != want {
+			t.Fatalf("TierLabel(%d) = %q", tier, got)
+		}
+	}
+}

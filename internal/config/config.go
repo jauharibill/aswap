@@ -144,6 +144,39 @@ type Provider struct {
 	// APIKeyEnv/APIKeyEnvs/APIKey. AuthClaudeOAuth reuses a Claude Code
 	// subscription login from this machine instead of an API key.
 	Auth string `json:"auth,omitempty"`
+	// Priority overrides Tier. 0 means the default: a subscription
+	// login first, then API keys.
+	Priority int `json:"priority,omitempty"`
+}
+
+// Round-robin tiers. Every request starts on the lowest tier that has a
+// usable target, so a subscription login is spent before any API key;
+// the next tier is only reached when the ones above cannot answer.
+const (
+	TierSubscription = 1
+	TierAPIKey       = 2
+)
+
+// Tier is the round-robin group this provider belongs to.
+func (p Provider) Tier() int {
+	if p.Priority > 0 {
+		return p.Priority
+	}
+	if p.Auth == AuthClaudeOAuth {
+		return TierSubscription
+	}
+	return TierAPIKey
+}
+
+// TierLabel names a tier for humans: "subscription" or "api key".
+func TierLabel(tier int) string {
+	switch tier {
+	case TierSubscription:
+		return "subscription"
+	case TierAPIKey:
+		return "api key"
+	}
+	return fmt.Sprintf("priority %d", tier)
 }
 
 // Home is aswap's own directory: $ASWAP_HOME or ~/.aswap.

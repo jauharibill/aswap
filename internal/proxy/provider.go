@@ -190,9 +190,14 @@ func (r *Resolver) aliasList(name string) ([]string, bool) {
 }
 
 // defaultRoundRobin is the implicit round-robin target list: one model
-// per provider that currently has a key.
+// per provider that currently has a key, ordered by tier so the
+// subscription logins come before any API key.
 func (r *Resolver) defaultRoundRobin() []string {
-	var out []string
+	type entry struct {
+		tier   int
+		target string
+	}
+	var entries []entry
 	for _, p := range r.providers {
 		if !r.usable(p) {
 			continue
@@ -209,13 +214,52 @@ func (r *Resolver) defaultRoundRobin() []string {
 		if model == "" {
 			continue
 		}
-		if strings.Contains(model, "/") {
-			out = append(out, model)
-		} else {
-			out = append(out, p.Name+"/"+model)
+		target := model
+		if !strings.Contains(model, "/") {
+			target = p.Name + "/" + model
 		}
+		entries = append(entries, entry{tier: p.Tier(), target: target})
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].tier < entries[j].tier })
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.target)
 	}
 	return out
+}
+
+// TierGroup is the targets of one priority tier.
+type TierGroup struct {
+	Tier    int
+	Targets []string
+}
+
+// AliasTargetsByTier groups an alias's targets by priority tier, lowest
+// first, each in the order the alias lists them.
+func (r *Resolver) AliasTargetsByTier(name string) ([]TierGroup, error) {
+	targets, ok := r.aliasList(name)
+	if !ok {
+		return nil, &ErrUnknownModel{Model: name, Known: r.Names()}
+	}
+	groups := map[int][]string{}
+	var tiers []int
+	for _, target := range targets {
+		p, _, err := r.Resolve(target)
+		if err != nil {
+			continue
+		}
+		tier := p.Tier()
+		if _, seen := groups[tier]; !seen {
+			tiers = append(tiers, tier)
+		}
+		groups[tier] = append(groups[tier], target)
+	}
+	sort.Ints(tiers)
+	out := make([]TierGroup, 0, len(tiers))
+	for _, tier := range tiers {
+		out = append(out, TierGroup{Tier: tier, Targets: groups[tier]})
+	}
+	return out, nil
 }
 
 // Aliases returns alias names in sorted order, including the implicit
