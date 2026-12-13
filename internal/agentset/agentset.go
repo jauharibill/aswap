@@ -27,6 +27,14 @@ type Options struct {
 	KeepDefault bool
 }
 
+// UnsetOptions describe the proxy that Set once wrote, so Unset removes
+// what aswap added and leaves the agent's other settings alone.
+type UnsetOptions struct {
+	// BaseURL is the proxy URL Set used, for example
+	// http://127.0.0.1:8787.
+	BaseURL string
+}
+
 // Agent is one supported client.
 type Agent struct {
 	Name   string
@@ -69,6 +77,23 @@ func Set(name string, o Options) (Result, error) {
 		return setOpencode(o)
 	case "pi":
 		return setPi(o)
+	}
+	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
+}
+
+// Unset removes the aswap provider from one agent, so it goes back to
+// its own default model and provider.
+func Unset(name string, o UnsetOptions) (Result, error) {
+	o.BaseURL = strings.TrimSuffix(o.BaseURL, "/")
+	switch name {
+	case "claude":
+		return unsetClaude(o)
+	case "codex":
+		return unsetCodex()
+	case "opencode":
+		return unsetOpencode()
+	case "pi":
+		return unsetPi()
 	}
 	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
 }
@@ -335,4 +360,216 @@ func splitKey(line string) (key, value string, ok bool) {
 func quote(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+// claudeEnvKeys are the variables Set writes into settings.json.
+var claudeEnvKeys = []string{
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_MODEL",
+	"ANTHROPIC_DEFAULT_OPUS_MODEL",
+	"ANTHROPIC_DEFAULT_SONNET_MODEL",
+	"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+}
+
+func unsetClaude(o UnsetOptions) (Result, error) {
+	path := filepath.Join(config.MainClaudeDir(), "settings.json")
+	m, mode, err := readObject(path)
+	if err != nil {
+		return Result{}, err
+	}
+	env, ok := m["env"].(map[string]any)
+	if !ok {
+		return Result{Agent: "claude", Path: path, Note: "nothing to remove: no aswap env in " + path}, nil
+	}
+	base, _ := env["ANTHROPIC_BASE_URL"].(string)
+	token, _ := env["ANTHROPIC_AUTH_TOKEN"].(string)
+	if !isAswapProxy(base, token, o.BaseURL) {
+		return Result{Agent: "claude", Path: path, Note: "nothing to remove: " + path + " does not point at aswap"}, nil
+	}
+	for _, k := range claudeEnvKeys {
+		delete(env, k)
+	}
+	if len(env) == 0 {
+		delete(m, "env")
+	}
+	if err := writeObject(path, m, mode); err != nil {
+		return Result{}, err
+	}
+	return Result{
+		Agent: "claude",
+		Path:  path,
+		Note:  "Claude Code uses its own login again; if you used ANTHROPIC_API_KEY in that env block, add it back",
+	}, nil
+}
+
+// isAswapProxy reports whether a client config points at this aswap.
+func isAswapProxy(base, token, want string) bool {
+	if want != "" && base == want {
+		return true
+	}
+	if base == "" && token == "" {
+		return false
+	}
+	if stored := storedProxyToken(); stored != "" && token == stored {
+		return true
+	}
+	return false
+}
+
+// storedProxyToken is the client token aswap generated locally.
+func storedProxyToken() string {
+	if t := os.Getenv("ASWAP_PROXY_TOKEN"); t != "" {
+		return t
+	}
+	b, err := os.ReadFile(filepath.Join(config.Home(), "proxy_token"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func unsetCodex() (Result, error) {
+	path := filepath.Join(config.MainCodexDir(), "config.toml")
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Result{Agent: "codex", Path: path, Note: "nothing to remove: no " + path}, nil
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	text := string(b)
+	hadBlock := strings.Contains(text, "[model_providers.aswap]")
+	provider, _ := topLevelValue(text, "model_provider")
+	mine := provider == "aswap"
+	if !hadBlock && !mine {
+		return Result{Agent: "codex", Path: path, Note: "nothing to remove: " + path + " does not use aswap"}, nil
+	}
+	text = removeTable(text, "model_providers.aswap")
+	if mine {
+		text = removeTopLevel(text, "model_provider")
+		if model, ok := topLevelValue(text, "model"); ok && isAswapModel(model) {
+			text = removeTopLevel(text, "model")
+		}
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+		return Result{Agent: "codex", Path: path, Note: "removed " + path + " (it held nothing but the aswap provider)"}, nil
+	}
+	if err := writeFile(path, []byte(text+"\n"), 0o600); err != nil {
+		return Result{}, err
+	}
+	return Result{Agent: "codex", Path: path, Note: "removed the aswap provider; Codex picks its own model again"}, nil
+}
+
+func unsetOpencode() (Result, error) {
+	path := filepath.Join(config.OpencodeConfigDir(), "opencode.json")
+	m, mode, err := readObject(path)
+	if err != nil {
+		return Result{}, err
+	}
+	providers, _ := m["provider"].(map[string]any)
+	if _, ok := providers["aswap"]; !ok {
+		return Result{Agent: "opencode", Path: path, Note: "nothing to remove: " + path + " has no aswap provider"}, nil
+	}
+	delete(providers, "aswap")
+	if len(providers) == 0 {
+		delete(m, "provider")
+	}
+	if model, _ := m["model"].(string); strings.HasPrefix(model, "aswap/") {
+		delete(m, "model")
+	}
+	if err := writeObject(path, m, mode); err != nil {
+		return Result{}, err
+	}
+	return Result{Agent: "opencode", Path: path, Note: "removed provider aswap; OpenCode uses its own model choice again"}, nil
+}
+
+func unsetPi() (Result, error) {
+	dir := config.PiConfigDir()
+	modelsPath := filepath.Join(dir, "models.json")
+	models, mode, err := readObject(modelsPath)
+	if err != nil {
+		return Result{}, err
+	}
+	providers, _ := models["providers"].(map[string]any)
+	_, hadProvider := providers["aswap"]
+	if hadProvider {
+		delete(providers, "aswap")
+		if len(providers) == 0 {
+			delete(models, "providers")
+		}
+		if err := writeObject(modelsPath, models, mode); err != nil {
+			return Result{}, err
+		}
+	}
+	settingsPath := filepath.Join(dir, "settings.json")
+	settings, smode, err := readObject(settingsPath)
+	if err != nil {
+		return Result{}, err
+	}
+	hadDefault := false
+	if v, _ := settings["defaultProvider"].(string); v == "aswap" {
+		delete(settings, "defaultProvider")
+		delete(settings, "defaultModel")
+		hadDefault = true
+		if err := writeObject(settingsPath, settings, smode); err != nil {
+			return Result{}, err
+		}
+	}
+	switch {
+	case hadProvider && hadDefault:
+		return Result{Agent: "pi", Path: modelsPath, Note: "removed provider aswap and the aswap default model"}, nil
+	case hadProvider:
+		return Result{Agent: "pi", Path: modelsPath, Note: "removed provider aswap; the pi default model was left alone"}, nil
+	case hadDefault:
+		return Result{Agent: "pi", Path: modelsPath, Note: "cleared the aswap default model; no aswap provider was registered"}, nil
+	}
+	return Result{Agent: "pi", Path: modelsPath, Note: "nothing to remove: " + modelsPath + " has no aswap provider"}, nil
+}
+
+// isAswapModel reports whether a model name is one aswap writes.
+func isAswapModel(model string) bool {
+	switch strings.Trim(model, `"`) {
+	case "round-robin", "auto", "default":
+		return true
+	}
+	return false
+}
+
+// topLevelValue reads a key from the part of a TOML document before the
+// first table.
+func topLevelValue(text, key string) (string, bool) {
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			break
+		}
+		if k, v, ok := splitKey(line); ok && k == key {
+			return strings.Trim(v, `"`), true
+		}
+	}
+	return "", false
+}
+
+// removeTopLevel drops a key from the part of a TOML document before the
+// first table.
+func removeTopLevel(text, key string) string {
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if i > 0 && strings.HasPrefix(trimmed, "[") {
+			out = append(out, lines[i:]...)
+			break
+		}
+		if k, _, ok := splitKey(line); ok && k == key {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }

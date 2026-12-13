@@ -56,6 +56,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              API clients, routed to your providers
   aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME]
                              point claude, codex, opencode or pi at the proxy
+  aswap unset <agent> [--all] remove aswap's provider from that agent, so it
+                             goes back to its own default model
   aswap sync                 re-link shared files and copy settings into every profile
   aswap reset [name]         forget recorded limits (all, or one profile)
   aswap env <name>           print the export line to use a profile by hand
@@ -104,9 +106,10 @@ func dispatch(cmd string, args []string) (int, error) {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		if cmd == "serve" || cmd == "proxy" || cmd == "set" || cmd == "connect" {
+		switch cmd {
+		case "serve", "proxy", "set", "connect", "unset", "disconnect":
 			cfg = &config.Config{}
-		} else {
+		default:
 			return 1, err
 		}
 	}
@@ -136,6 +139,8 @@ func dispatch(cmd string, args []string) (int, error) {
 		return cmdServe(cfg, args)
 	case "set", "connect":
 		return cmdSet(cfg, args)
+	case "unset", "disconnect":
+		return cmdUnset(cfg, args)
 	case "reset":
 		return 0, cmdReset(cfg, args)
 	case "env":
@@ -857,6 +862,15 @@ func cmdRemove(cfg *config.Config, args []string) error {
 	return nil
 }
 
+const unsetUsage = `usage: aswap unset <agent> [--all]
+
+Removes what "aswap set" wrote: the provider entry, the proxy env and the
+default model, so the agent goes back to its own login and model. Other
+settings in the same file are left alone.
+
+  aswap unset claude | codex | opencode | pi
+  aswap unset --all`
+
 const setUsage = `usage: aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME] [--no-default]
 
 Writes the proxy URL and client token into the agent's own config, so
@@ -879,7 +893,8 @@ Options:
 Examples:
   aswap set pi
   aswap set claude --model qwen/qwen3-max
-  aswap set opencode --addr 127.0.0.1:9000 --no-default`
+  aswap set opencode --addr 127.0.0.1:9000 --no-default
+  aswap unset pi          # back to pi's own model`
 
 func cmdSet(cfg *config.Config, args []string) (int, error) {
 	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
@@ -888,6 +903,7 @@ func cmdSet(cfg *config.Config, args []string) (int, error) {
 		for _, a := range agentset.Agents() {
 			fmt.Printf("  %-9s %-12s %s\n", a.Name, a.Use, a.Config)
 		}
+		fmt.Println("\nRemove the proxy from one of them with: aswap unset <agent>")
 		return 0, nil
 	}
 	agent := args[0]
@@ -958,6 +974,50 @@ func cmdSet(cfg *config.Config, args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", r.NoKeyMessage())
 	}
 	return 0, nil
+}
+
+func cmdUnset(cfg *config.Config, args []string) (int, error) {
+	var names []string
+	all := false
+	for _, a := range args {
+		switch {
+		case a == "--all":
+			all = true
+		case a == "--help", a == "-h":
+			fmt.Println(unsetUsage)
+			return 0, nil
+		case strings.HasPrefix(a, "-"):
+			return 2, fmt.Errorf("unknown option %q\n%s", a, unsetUsage)
+		default:
+			names = append(names, a)
+		}
+	}
+	if all {
+		names = nil
+		for _, a := range agentset.Agents() {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) == 0 {
+		fmt.Println(unsetUsage)
+		return 0, nil
+	}
+	addr := cfg.ProxyAddr
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	opts := agentset.UnsetOptions{BaseURL: proxyURL(addr)}
+	rc := 0
+	for _, name := range names {
+		res, err := agentset.Unset(name, opts)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "aswap unset %s: %v\n", name, err)
+			rc = 1
+			continue
+		}
+		fmt.Printf("aswap unset %s: %s\n  %s\n", res.Agent, res.Path, res.Note)
+	}
+	return rc, nil
 }
 
 // claudeDirs lists the config dirs where Claude Code may keep a login:

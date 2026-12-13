@@ -225,3 +225,190 @@ func TestSetUnknownAgent(t *testing.T) {
 		t.Fatal("unknown agent should error")
 	}
 }
+
+func unsetEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("ASWAP_HOME", t.TempDir())
+}
+
+func TestUnsetClaudeRemovesOnlyTheProxyEnv(t *testing.T) {
+	unsetEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	body := `{"model":"opus","env":{"KEEP":"1","ANTHROPIC_BASE_URL":"http://127.0.0.1:8787",
+		"ANTHROPIC_AUTH_TOKEN":"tok","ANTHROPIC_MODEL":"round-robin",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":"round-robin"}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Unset("claude", UnsetOptions{BaseURL: "http://127.0.0.1:8787/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Path != path || !strings.Contains(res.Note, "own login") {
+		t.Fatalf("result = %+v", res)
+	}
+	m := readJSONFile(t, path)
+	if m["model"] != "opus" {
+		t.Fatalf("model was touched: %v", m["model"])
+	}
+	env, _ := m["env"].(map[string]any)
+	if len(env) != 1 || env["KEEP"] != "1" {
+		t.Fatalf("env = %v, want only KEEP", env)
+	}
+}
+
+func TestUnsetClaudeLeavesAnUnrelatedProxyAlone(t *testing.T) {
+	unsetEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	body := `{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:20128","ANTHROPIC_AUTH_TOKEN":"other","ANTHROPIC_MODEL":"cc/claude-fable-5"}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Unset("claude", UnsetOptions{BaseURL: "http://127.0.0.1:8787"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Note, "does not point at aswap") {
+		t.Fatalf("note = %q", res.Note)
+	}
+	env := readJSONFile(t, path)["env"].(map[string]any)
+	if env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:20128" {
+		t.Fatalf("env was rewritten: %v", env)
+	}
+}
+
+func TestUnsetClaudeRemovesAnEmptyEnvBlock(t *testing.T) {
+	unsetEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	body := `{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787","ANTHROPIC_AUTH_TOKEN":"tok"}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unset("claude", UnsetOptions{BaseURL: "http://127.0.0.1:8787"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := readJSONFile(t, path); len(m) != 0 {
+		t.Fatalf("settings = %v, want an empty object", m)
+	}
+}
+
+func TestUnsetCodexDropsTheProviderAndKeepsOtherTables(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ASWAP_HOME", t.TempDir())
+	t.Setenv("ASWAP_MAIN_CODEX_DIR", dir)
+	path := filepath.Join(dir, "config.toml")
+	body := "model = \"round-robin\"\nmodel_provider = \"aswap\"\n\n" +
+		"[model_providers.aswap]\nname = \"aswap\"\nbase_url = \"http://127.0.0.1:8787/v1\"\n\n" +
+		"[mcp_servers.docs]\ncommand = \"docs\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unset("codex", UnsetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	for _, gone := range []string{"model_provider", "model_providers.aswap", "round-robin"} {
+		if strings.Contains(text, gone) {
+			t.Fatalf("%q survived:\n%s", gone, text)
+		}
+	}
+	if !strings.Contains(text, "[mcp_servers.docs]") || !strings.Contains(text, `command = "docs"`) {
+		t.Fatalf("unrelated table was lost:\n%s", text)
+	}
+}
+
+func TestUnsetCodexRemovesAConfigThatHeldOnlyAswap(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ASWAP_HOME", t.TempDir())
+	t.Setenv("ASWAP_MAIN_CODEX_DIR", dir)
+	path := filepath.Join(dir, "config.toml")
+	if _, err := Set("codex", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unset("codex", UnsetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config still there: %v", err)
+	}
+}
+
+func TestUnsetOpencodeKeepsOtherProviders(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ASWAP_HOME", t.TempDir())
+	t.Setenv("ASWAP_OPENCODE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "opencode.json")
+	body := `{"model":"aswap/round-robin","provider":{"aswap":{"npm":"x"},"other":{"npm":"y"}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unset("opencode", UnsetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	m := readJSONFile(t, path)
+	if _, ok := m["model"]; ok {
+		t.Fatalf("model = %v, want it removed", m["model"])
+	}
+	providers := m["provider"].(map[string]any)
+	if _, ok := providers["aswap"]; ok {
+		t.Fatal("aswap provider survived")
+	}
+	if _, ok := providers["other"]; !ok {
+		t.Fatal("unrelated provider was lost")
+	}
+}
+
+func TestUnsetPiRestoresItsOwnDefault(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ASWAP_HOME", t.TempDir())
+	t.Setenv("ASWAP_PI_DIR", dir)
+	if _, err := Set("pi", Options{BaseURL: "http://127.0.0.1:8787", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unset("pi", UnsetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	models := readJSONFile(t, filepath.Join(dir, "models.json"))
+	if _, ok := models["providers"]; ok {
+		t.Fatalf("providers = %v, want it removed", models["providers"])
+	}
+	settings := readJSONFile(t, filepath.Join(dir, "settings.json"))
+	if _, ok := settings["defaultProvider"]; ok {
+		t.Fatalf("defaultProvider = %v, want it removed", settings["defaultProvider"])
+	}
+	if _, ok := settings["defaultModel"]; ok {
+		t.Fatalf("defaultModel = %v, want it removed", settings["defaultModel"])
+	}
+}
+
+func TestUnsetTwiceSaysNothingToRemove(t *testing.T) {
+	unsetEnv(t)
+	dir := t.TempDir()
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", dir)
+	if _, err := Unset("claude", UnsetOptions{BaseURL: "http://127.0.0.1:8787"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Unset("claude", UnsetOptions{BaseURL: "http://127.0.0.1:8787"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Note, "nothing to remove") {
+		t.Fatalf("note = %q", res.Note)
+	}
+}
+
+func TestUnsetUnknownAgent(t *testing.T) {
+	if _, err := Unset("nope", UnsetOptions{}); err == nil {
+		t.Fatal("want an error for an unknown agent")
+	}
+}
