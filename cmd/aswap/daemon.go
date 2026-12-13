@@ -22,6 +22,14 @@ import (
 // removes the pid file when it stops.
 const daemonEnv = "ASWAP_SERVE_DAEMON"
 
+// startDaemonFn and stopDaemonFn are what `aswap serve --daemon` and
+// --restart call. A test swaps them to check the order without starting
+// a child process.
+var (
+	startDaemonFn = startDaemon
+	stopDaemonFn  = stopDaemon
+)
+
 func pidPath() string { return filepath.Join(config.Home(), "serve.pid") }
 func logPath() string { return filepath.Join(config.Home(), "serve.log") }
 
@@ -92,7 +100,7 @@ func removeDaemonOnExit() {
 func startDaemon(addr string, args []string) (int, error) {
 	if d, ok := readDaemon(); ok {
 		if daemonRunning(d) {
-			return 0, fmt.Errorf("already running (pid %d, http://%s); use --stop first", d.PID, d.Addr)
+			return 0, fmt.Errorf("already running (pid %d, http://%s); use --restart (or --stop) first", d.PID, d.Addr)
 		}
 		removeDaemon()
 	}

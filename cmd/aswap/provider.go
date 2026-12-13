@@ -229,7 +229,7 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 		}
 	}
 	if runningDaemon() {
-		fmt.Println("\naswap serve is running: `aswap serve --stop && aswap serve --daemon` to pick this up")
+		fmt.Println("\naswap serve is running: `aswap serve --restart` to pick this up")
 	}
 	return 0, nil
 }
@@ -296,7 +296,7 @@ func providerRemove(cfg *config.Config, args []string) (int, error) {
 		fmt.Println("  the built-in one is used again, with its own URL and models")
 	}
 	if runningDaemon() {
-		fmt.Println("aswap serve is running: `aswap serve --stop && aswap serve --daemon` to pick this up")
+		fmt.Println("aswap serve is running: `aswap serve --restart` to pick this up")
 	}
 	return 0, nil
 }

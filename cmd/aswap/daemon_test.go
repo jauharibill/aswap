@@ -180,3 +180,82 @@ func TestHealthPIDReadsThePid(t *testing.T) {
 		t.Fatal("healthPID answered for a closed port")
 	}
 }
+
+func TestServeRestartStopsThenStarts(t *testing.T) {
+	tmpHome(t)
+	var order []string
+	var gotAddr string
+	var gotArgs []string
+	oldStart, oldStop := startDaemonFn, stopDaemonFn
+	t.Cleanup(func() { startDaemonFn, stopDaemonFn = oldStart, oldStop })
+	stopDaemonFn = func() error {
+		order = append(order, "stop")
+		return nil
+	}
+	startDaemonFn = func(addr string, args []string) (int, error) {
+		order = append(order, "start")
+		gotAddr, gotArgs = addr, args
+		return 4242, nil
+	}
+
+	out := captureStdout(t, func() {
+		if rc, err := cmdServe(defaultConfig(), []string{"--restart", "--addr", "127.0.0.1:9999", "--verbose"}); rc != 0 || err != nil {
+			t.Fatalf("rc=%d err=%v", rc, err)
+		}
+	})
+	if strings.Join(order, ",") != "stop,start" {
+		t.Fatalf("order = %v, want the old one stopped before the new one starts", order)
+	}
+	if gotAddr != "127.0.0.1:9999" {
+		t.Fatalf("addr = %q", gotAddr)
+	}
+	// --restart itself is not a flag the child understands.
+	if strings.Join(gotArgs, " ") != "--addr 127.0.0.1:9999 --verbose" {
+		t.Fatalf("child args = %v", gotArgs)
+	}
+	if !strings.Contains(out, "started in the background") || !strings.Contains(out, "4242") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestServeRestartReportsFailures(t *testing.T) {
+	tmpHome(t)
+	oldStart, oldStop := startDaemonFn, stopDaemonFn
+	t.Cleanup(func() { startDaemonFn, stopDaemonFn = oldStart, oldStop })
+
+	stopDaemonFn = func() error { return fmt.Errorf("cannot stop") }
+	if rc, err := cmdServe(defaultConfig(), []string{"--restart"}); err == nil || rc == 0 ||
+		!strings.Contains(err.Error(), "cannot stop") {
+		t.Fatalf("rc=%d err=%v", rc, err)
+	}
+
+	stopDaemonFn = func() error { return nil }
+	startDaemonFn = func(string, []string) (int, error) { return 0, fmt.Errorf("cannot start") }
+	if rc, err := cmdServe(defaultConfig(), []string{"--restart"}); err == nil || rc == 0 ||
+		!strings.Contains(err.Error(), "cannot start") {
+		t.Fatalf("rc=%d err=%v", rc, err)
+	}
+}
+
+func TestServeRestartKeepsTheRunningAddress(t *testing.T) {
+	tmpHome(t)
+	if err := writeDaemon(daemonInfo{PID: 4242, Addr: "127.0.0.1:9001"}); err != nil {
+		t.Fatal(err)
+	}
+	oldStart, oldStop := startDaemonFn, stopDaemonFn
+	t.Cleanup(func() { startDaemonFn, stopDaemonFn = oldStart, oldStop })
+	stopDaemonFn = func() error { return nil }
+	var gotAddr string
+	startDaemonFn = func(addr string, args []string) (int, error) {
+		gotAddr = addr
+		return 1, nil
+	}
+	captureStdout(t, func() {
+		if rc, err := cmdServe(defaultConfig(), []string{"--restart"}); rc != 0 || err != nil {
+			t.Fatalf("rc=%d err=%v", rc, err)
+		}
+	})
+	if gotAddr != "127.0.0.1:9001" {
+		t.Fatalf("addr = %q, want the address the running daemon used", gotAddr)
+	}
+}

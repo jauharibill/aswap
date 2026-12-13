@@ -155,6 +155,13 @@ aswap provider add aihubmix --pick # choose the default and the routed models
 for) and `--models` (the names an explicit `aihubmix/<model>` request may
 use).
 
+Providers are read when the daemon starts, so after changing one:
+
+```sh
+aswap serve --restart             # stop, then start again on the same address
+aswap serve --restart --addr 127.0.0.1:9000
+```
+
 ## FAQ
 
 **How do I keep working when Claude Code says "You've hit your 5-hour limit"?**

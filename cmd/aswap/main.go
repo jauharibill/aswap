@@ -52,7 +52,7 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              on a usage limit, resume the session on the next one
   aswap codex    [--profile P] [codex args…]     the same for the Codex CLI
   aswap opencode [--profile P] [opencode args…]  the same for OpenCode
-  aswap serve [--addr 127.0.0.1:8787] [--verbose] [--daemon]
+  aswap serve [--addr 127.0.0.1:8787] [--verbose] [--daemon|--restart]
                              local proxy for OpenAI- and Anthropic-style
                              API clients, routed to your providers
   aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME]
@@ -231,7 +231,7 @@ func cmdUpdate(args []string) (int, error) {
 }
 
 const serveUsage = `usage: aswap serve [--addr 127.0.0.1:8787] [--verbose] [--no-token]
-       aswap serve --daemon | --stop | --status
+       aswap serve --daemon | --stop | --status | --restart
 
 Serves the OpenAI (/v1/chat/completions) and Anthropic (/v1/messages)
 APIs locally and forwards each request to the provider that owns the
@@ -240,7 +240,8 @@ config.json; keys sent by the client are never forwarded upstream.
 
 Run it in the background with --daemon: it writes ~/.aswap/serve.pid,
 logs to ~/.aswap/serve.log and keeps running when the terminal closes.
---status says whether it is up, --stop shuts it down.
+--status says whether it is up, --stop shuts it down, --restart does both
+so a changed config or a new provider is picked up.
 
 A client token is generated at first run and kept in
 ~/.aswap/proxy_token. Override it with ASWAP_PROXY_TOKEN, or disable the
@@ -275,6 +276,8 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	verbose := false
 	noToken := false
 	daemon := false
+	restart := false
+	addrGiven := false
 	var childArgs []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -284,9 +287,11 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 			}
 			addr = args[i+1]
 			i++
+			addrGiven = true
 			childArgs = append(childArgs, "--addr", addr)
 		case strings.HasPrefix(a, "--addr="):
 			addr = strings.TrimPrefix(a, "--addr=")
+			addrGiven = true
 			childArgs = append(childArgs, "--addr", addr)
 		case a == "--verbose", a == "-v":
 			verbose = true
@@ -296,8 +301,10 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 			childArgs = append(childArgs, "--no-token")
 		case a == "--daemon", a == "-d":
 			daemon = true
+		case a == "--restart":
+			restart = true
 		case a == "--stop":
-			return 0, stopDaemon()
+			return 0, stopDaemonFn()
 		case a == "--status":
 			daemonStatus()
 			return 0, nil
@@ -308,12 +315,24 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 			return 2, fmt.Errorf("unknown option %q\n%s", a, serveUsage)
 		}
 	}
-	if daemon {
-		pid, err := startDaemon(addr, childArgs)
-		if err != nil {
-			return 1, fmt.Errorf("serve --daemon: %w", err)
+	label := "serve --daemon"
+	if restart {
+		daemon, label = true, "serve --restart"
+		// Come back where the running one was, unless told otherwise.
+		if d, ok := readDaemon(); ok && !addrGiven && d.Addr != "" {
+			addr = d.Addr
+			childArgs = append([]string{"--addr", addr}, childArgs...)
 		}
-		fmt.Printf("aswap serve: started in the background\n  pid    %d\n  url    http://%s\n  log    %s\n  stop   aswap serve --stop\n  status aswap serve --status\n",
+		if err := stopDaemonFn(); err != nil {
+			return 1, fmt.Errorf("%s: %w", label, err)
+		}
+	}
+	if daemon {
+		pid, err := startDaemonFn(addr, childArgs)
+		if err != nil {
+			return 1, fmt.Errorf("%s: %w", label, err)
+		}
+		fmt.Printf("aswap serve: started in the background\n  pid    %d\n  url    http://%s\n  log    %s\n  stop    aswap serve --stop\n  restart aswap serve --restart\n  status  aswap serve --status\n",
 			pid, addr, shortenHomePath(logPath()))
 		return 0, nil
 	}
