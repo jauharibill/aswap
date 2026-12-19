@@ -66,6 +66,7 @@
     <a href="#switch">Switching</a>
     <a href="#proxy">Proxy</a>
     <a href="#agents">pi &amp; opencode</a>
+    <a href="/docs/">Docs</a>
     <a href="https://github.com/jauharibill/aswap">GitHub</a>
   </nav>
 </header>
@@ -80,7 +81,7 @@
         and Hermes share your subscription first and your API keys after it.</p>
       <p class="cta">
         <a class="btn primary" href="#install">Install</a>
-        <a class="btn" href="https://github.com/jauharibill/aswap">GitHub</a>
+        <a class="btn" href="/docs/">Docs</a>
         <a class="btn ghost" href="https://github.com/jauharibill/aswap/releases/latest">v0.15.0 · MIT</a>
       </p>
     </div>
@@ -124,14 +125,20 @@ aswap run         # use instead of claude</code></pre>
   <section class="block" id="switch">
     <h2>Same session, next account</h2>
     <div class="facts">
-      <div><dt>Watches the session</dt><dd>aswap reads the transcript Claude Code writes. When it records
-        <code>usage_limit_reached</code>, aswap saves the reset time and stops claude.</dd></div>
+      <div><dt>Knows what is left</dt><dd>aswap asks each account's usage API, the same numbers
+        <code>/usage</code> shows, and starts on one that still has room. During the run it asks again
+        every 45 seconds, so a "you've hit your limit" banner is caught even when claude keeps running.</dd></div>
+      <div><dt>Watches the session</dt><dd>It also reads the transcript Claude Code writes, including runs
+        from the resume picker, <code>--fork-session</code> and <code>/clear</code>. A
+        <code>usage_limit_reached</code> record stops claude within half a second.</dd></div>
       <div><dt>Resumes where you were</dt><dd>It starts <code>claude --resume &lt;session&gt;</code> on the
         next account with your flags. Your first prompt is not sent twice.</dd></div>
       <div><dt>One setup for every account</dt><dd>Settings, <code>CLAUDE.md</code>, skills, plugins, MCP
         servers and transcripts are shared, so each account behaves the same.</dd></div>
       <div><dt>Codex and OpenCode too</dt><dd><code>aswap codex</code> and <code>aswap opencode</code>
         do the same for those tools, each with its own accounts.</dd></div>
+      <div><dt>When every account is full</dt><dd>aswap stays where it is and names the earliest reset,
+        instead of looping. <code>aswap status</code> shows each account's limit.</dd></div>
     </div>
   </section>
 
@@ -202,9 +209,14 @@ aswap set hermes      # ~/.hermes/config.yaml, custom_providers.aswap</code></pr
       <div><dt>Your own accounts only</dt><dd>aswap never shares a login. It uses the Claude Code logins
         and keys already on this machine.</dd></div>
       <div><dt>Account switching needs no proxy</dt><dd><code>aswap run</code> starts the official
-        <code>claude</code> binary and only reads its logs. The proxy is a separate command.</dd></div>
-      <div><dt>Everything else</dt><dd>Limits, OpenCode notes and how it works are in the
-        <a href="https://github.com/jauharibill/aswap#readme">README</a>.</dd></div>
+        <code>claude</code> binary and reads its logs. The usage check only reads and never refreshes a
+        token, so a running session stays signed in.</dd></div>
+      <div><dt>Anonymous install count</dt><dd>A ping with the version, platform and a random id, at most
+        hourly. No keys, models or prompts. <code>aswap telemetry off</code> stops it.</dd></div>
+      <div><dt>Stays current</dt><dd>Each run checks for a release in the background.
+        <code>aswap update</code> installs it the way you installed aswap.</dd></div>
+      <div><dt>Everything else</dt><dd>Setup, configuration, the proxy and troubleshooting are in the
+        <a href="/docs/">docs</a>.</dd></div>
     </dl>
   </section>
 </main>

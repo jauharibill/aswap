@@ -6,6 +6,7 @@ Install with `brew install jauharibill/tap/aswap` (macOS or Linux), from the apt
 
 ## Docs
 
+- [Usage docs](https://aswap.bill.web.id/docs/): setup, how a switch happens (usage API probe every 45s plus transcript records), status, Codex, OpenCode, the proxy, providers, `aswap set`, configuration, environment variables, troubleshooting, command reference
 - [README](https://github.com/jauharibill/aswap/blob/main/README.md): install, account switching, Codex and OpenCode, the local proxy and its two-tier `round-robin`, limits, updates
 - [Source](https://github.com/jauharibill/aswap)
 - [Releases](https://github.com/jauharibill/aswap/releases/latest)
@@ -16,3 +17,9 @@ Install with `brew install jauharibill/tap/aswap` (macOS or Linux), from the apt
 - `aswap provider add <name> --url <base> --key <key> --pick` stores an upstream key in `~/.aswap/config.json`.
 - `aswap set pi | opencode | codex | claude | hermes` points that agent at the proxy; `aswap unset` undoes it.
 - Model `round-robin` rotates across Claude Code logins first, then across API-key providers.
+
+## Switching in short
+
+- `aswap run` replaces `claude`: it starts on the first account whose usage API (`/api/oauth/usage`) reads below 100%, asks again every 45 seconds, and also reads `usage_limit_reached` from the transcript. On a limit it resumes the same session on the next account.
+- The usage check only reads and never refreshes a token.
+- `aswap telemetry off` stops the anonymous install count.

@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aswap docs: install, switch accounts, the local proxy, configuration</title>
+<meta name="description" content="How to use aswap: set up your Claude Code, Codex and OpenCode accounts, how the automatic switch works, the local proxy, aswap set, configuration, and troubleshooting.">
+<link rel="canonical" href="https://aswap.bill.web.id/docs/">
+<meta name="theme-color" content="#18181B">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="aswap">
+<meta property="og:title" content="aswap docs">
+<meta property="og:description" content="Set up your accounts, let aswap switch at the usage limit, and point your agents at one local proxy.">
+<meta property="og:url" content="https://aswap.bill.web.id/docs/">
+<meta property="og:image" content="https://aswap.bill.web.id/assets/og-image.png">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script src="/copy.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="/">aswap</a>
+  <nav aria-label="Site">
+    <a href="/">Home</a>
+    <a href="/docs/" aria-current="page">Docs</a>
+    <a href="https://github.com/jauharibill/aswap/releases/latest">Releases</a>
+    <a href="https://github.com/jauharibill/aswap">GitHub</a>
+  </nav>
+</header>
+
+<div class="doc">
+  <nav class="toc" aria-label="On this page">
+    <p class="toc-title">On this page</p>
+    <ol>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#setup">Set up your accounts</a></li>
+      <li><a href="#run">Run Claude Code</a></li>
+      <li><a href="#switch">How a switch happens</a></li>
+      <li><a href="#status">Status and limits</a></li>
+      <li><a href="#codex">Codex CLI</a></li>
+      <li><a href="#opencode">OpenCode</a></li>
+      <li><a href="#proxy">The local proxy</a></li>
+      <li><a href="#providers">Providers</a></li>
+      <li><a href="#agents">Point an agent at it</a></li>
+      <li><a href="#config">Configuration</a></li>
+      <li><a href="#updates">Updates and telemetry</a></li>
+      <li><a href="#trouble">Troubleshooting</a></li>
+      <li><a href="#reference">Command reference</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-body">
+    <h1>Using aswap</h1>
+    <p class="lede-doc">aswap runs Claude Code, the Codex CLI and OpenCode across several of your own
+      accounts. When the account you are on runs out of usage, it stops the tool and continues the
+      same session on the next account. It also has a local proxy that serves your subscription first
+      and your API keys after it. This page covers both, for aswap v0.15.0.</p>
+    <p class="note">Use only accounts that belong to you. Anthropic and OpenAI forbid sharing accounts,
+      and rotating them to get around limits can get them flagged. Set <code>"auto_switch": false</code>
+      to only record limits and switch by hand.</p>
+
+    <section id="install">
+      <h2>Install</h2>
+      <p>Homebrew, on macOS or Linux:</p>
+      <pre><code>brew install jauharibill/tap/aswap</code></pre>
+      <p>Debian or Ubuntu, from the signed apt repository:</p>
+      <pre><code>curl -fsSL https://aswap.bill.web.id/deb/aswap.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/aswap.gpg
+echo "deb [signed-by=/usr/share/keyrings/aswap.gpg] https://aswap.bill.web.id/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/aswap.list
+sudo apt update &amp;&amp; sudo apt install aswap</code></pre>
+      <p>With Go, or from an archive on the
+        <a href="https://github.com/jauharibill/aswap/releases/latest">releases page</a>:</p>
+      <pre><code>go install github.com/jauharibill/aswap/cmd/aswap@latest</code></pre>
+      <p>aswap starts the real tools, so they have to be installed too: <code>claude</code> for
+        <code>aswap run</code>, <code>codex</code> for <code>aswap codex</code>, and <code>opencode</code>
+        plus the <code>sqlite3</code> command for <code>aswap opencode</code>.</p>
+    </section>
+
+    <section id="setup">
+      <h2>Set up your accounts</h2>
+      <p>Each account is a <em>profile</em>. For Claude Code a profile is its own
+        <code>CLAUDE_CONFIG_DIR</code>; your normal <code>~/.claude</code> becomes the profile
+        <code>main</code>.</p>
+      <pre><code>aswap init          # create ~/.aswap; your current login is "main"
+aswap add work      # a new profile; opens the browser to sign in
+aswap add batu      # as many of your own accounts as you have
+aswap status        # who is signed in, on which plan, who is limited</code></pre>
+      <p>Every profile shares <code>settings.json</code>, <code>CLAUDE.md</code>, skills, plugins and the
+        <code>projects/</code> folder with <code>~/.claude</code> through links, so each account behaves the
+        same and can resume any transcript. Only the login and <code>.claude.json</code> stay per profile;
+        aswap copies your user MCP servers and folder trust into it on every run.</p>
+      <dl class="defs">
+        <dt><code>aswap login &lt;name&gt;</code></dt>
+        <dd>Sign in again on a profile whose login expired.</dd>
+        <dt><code>aswap sync</code></dt>
+        <dd>Re-link the shared files and copy settings into every profile. If Claude Code replaced a link
+          with a real file, the copy is moved aside as <code>*.aswap-bak-*</code>.</dd>
+        <dt><code>aswap env &lt;name&gt;</code></dt>
+        <dd>Print the <code>export CLAUDE_CONFIG_DIR=…</code> line to use a profile by hand.</dd>
+        <dt><code>aswap remove &lt;name&gt;</code></dt>
+        <dd>Drop a profile from the list. Its folder is kept.</dd>
+      </dl>
+    </section>
+
+    <section id="run">
+      <h2>Run Claude Code</h2>
+      <p><code>aswap run</code> takes the place of <code>claude</code>. Every Claude Code flag works, and
+        anything after the aswap options goes to claude unchanged.</p>
+      <pre><code>aswap run                          # new session on the first account with usage left
+aswap run --model opus -c          # claude flags pass through
+aswap run --resume                 # the resume picker; still watched
+aswap run --profile work           # start on one account, whatever its usage
+aswap run -- --profile x           # after --, everything is claude's
+alias claude='aswap run'           # optional</code></pre>
+      <table>
+        <caption>What each kind of run gets</caption>
+        <thead><tr><th scope="col">Run</th><th scope="col">Watched</th><th scope="col">Switches mid-run</th></tr></thead>
+        <tbody>
+          <tr><td>New session, <code>-c</code>, <code>--resume &lt;id&gt;</code></td><td>yes</td><td>yes</td></tr>
+          <tr><td>Resume picker, <code>--fork-session</code>, a session name, <code>/clear</code></td><td>yes</td><td>yes, once the run has written to its transcript</td></tr>
+          <tr><td><code>-p</code> / <code>--print</code></td><td>yes</td><td>no; the limit is recorded so the next run starts elsewhere</td></tr>
+          <tr><td><code>--worktree</code></td><td>no</td><td>no; Claude Code runs in another folder</td></tr>
+          <tr><td><code>claude mcp</code>, <code>claude auth</code> and other subcommands</td><td>no</td><td>no; run as given</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="switch">
+      <h2>How a switch happens</h2>
+      <p>aswap uses two signals, because Claude Code does not always write the limit down.</p>
+      <ol class="steps">
+        <li><b>The usage API.</b> Before starting, aswap asks each account's
+          <code>api.anthropic.com/api/oauth/usage</code> how full its 5-hour and weekly windows are, the
+          same answer <code>/usage</code> shows, and starts on the first one below 100%. While the run
+          goes on it asks again every 45 seconds. This is what catches a limit that Claude Code only shows
+          as a banner while it keeps the session open.</li>
+        <li><b>The transcript.</b> When Claude Code writes a <code>usage_limit_reached</code> record into the
+          session's <code>.jsonl</code>, aswap reads it on the next poll, half a second later.</li>
+      </ol>
+      <p>Either way aswap saves the reset time in <code>~/.aswap/state.json</code>, stops claude, and starts
+        <code>claude &lt;your flags&gt; --resume &lt;session&gt;</code> on the next profile that is signed in and
+        has usage left. Your first prompt is not sent twice. You see:</p>
+      <pre class="out"><code>[aswap] main: hit its 5-hour limit, resets Sat 20:30
+[aswap] continuing session 988100cf-403d-4741-a598-88b698ce7a57 on work…</code></pre>
+      <p>Each profile is used at most once per run. When every account is full, aswap stays where it is
+        and names the earliest reset time.</p>
+      <p class="small">The usage call only reads. It never refreshes the stored token, because a refresh
+        rotates the refresh token and would sign out a Claude Code session that is already running. With
+        an expired token or no network, the probe answers nothing and the recorded limits decide.</p>
+      <h3>After the switch</h3>
+      <p>Claude Code may say the session belongs to another account and ask what to do. Pick the new
+        account and carry on. To send a message by itself after every switch, set
+        <code>"resume_prompt": "continue"</code> in <code>~/.aswap/config.json</code>.</p>
+    </section>
+
+    <section id="status">
+      <h2>Status and limits</h2>
+      <pre><code>aswap status             # asks the API whether each login still works
+aswap status --offline   # only what is stored, no network
+aswap status --refresh   # refresh expired tokens now (see the warning below)
+aswap reset              # forget every recorded limit
+aswap reset work         # forget one profile's limit</code></pre>
+      <dl class="defs">
+        <dt>TOKEN</dt>
+        <dd>"valid until 23:11" means the API accepted the login. "not valid" says why: an expired refresh
+          token, a rejected token, or no network.</dd>
+        <dt>LIMIT</dt>
+        <dd>The limit aswap recorded for the account, from a probe or a transcript, and when it resets.</dd>
+      </dl>
+      <p class="small"><code>aswap status</code> does not refresh tokens on its own; Claude Code and
+        <code>aswap serve</code> do that on next use. <code>--refresh</code> refreshes now, which signs out a
+        Claude Code session that is running on that account.</p>
+    </section>
+
+    <section id="codex">
+      <h2>Codex CLI</h2>
+      <p>Each Codex account gets its own <code>CODEX_HOME</code> under <code>~/.aswap/codex/&lt;name&gt;</code>.
+        The <code>sessions</code> folder is shared, so a thread can be resumed on any of them.</p>
+      <pre><code>aswap add main --provider codex --dir ~/.codex   # the account you already use
+aswap add work --provider codex                  # a new one: runs codex login
+aswap codex                                      # instead of codex
+aswap codex -p my-codex-profile                  # codex's own --profile flag</code></pre>
+      <p>aswap switches when the backend refuses a request, not when a window merely reads 100%, so it does
+        not stop codex in the middle of a turn. The thread continues with <code>codex resume &lt;thread&gt;</code>.
+        <code>codex resume</code> with the picker, and <code>codex fork</code>, are not watched.</p>
+    </section>
+
+    <section id="opencode">
+      <h2>OpenCode</h2>
+      <p>OpenCode keeps several accounts itself, so a profile points at one of them. Use the integration id
+        and the label that <code>opencode auth list</code> shows:</p>
+      <pre><code>opencode auth list
+aswap add work  --provider opencode --integration opencode --credential "Work"
+aswap add spare --provider opencode --integration opencode --credential "Spare"
+aswap opencode                                   # instead of opencode</code></pre>
+      <p>A switch runs <code>opencode auth switch</code>, which changes the active account for every OpenCode
+        run on the machine, and continues with <code>opencode --session &lt;id&gt;</code>. aswap starts opencode
+        with <code>--standalone</code> so the run uses the account that is active now; set
+        <code>"opencode_shared_server": true</code> to keep the background server. When a quota error comes
+        without a reset time, the account rests for <code>"quota_fallback"</code> (one hour by default).</p>
+    </section>
+
+    <section id="proxy">
+      <h2>The local proxy</h2>
+      <p><code>aswap serve</code> is separate from switching: account switching works without it. It listens
+        on <code>127.0.0.1:8787</code>, speaks the OpenAI (<code>/v1/chat/completions</code>,
+        <code>/v1/responses</code>) and Anthropic (<code>/v1/messages</code>) APIs, and forwards each request to
+        the upstream that owns the model.</p>
+      <pre><code>aswap serve                 # in the foreground, with a banner of routes
+aswap serve --daemon        # in the background: ~/.aswap/serve.pid, serve.log
+aswap serve --status        # is it up?
+aswap serve --restart       # pick up a changed config or a new provider
+aswap serve --stop
+aswap serve --verbose       # log each request</code></pre>
+      <p>Clients authenticate with the token in <code>~/.aswap/proxy_token</code>, created on first run
+        (override with <code>ASWAP_PROXY_TOKEN</code>). Keys sent by a client are never forwarded upstream.</p>
+      <h3>The <code>round-robin</code> model</h3>
+      <p>Ask for <code>round-robin</code> and aswap picks the upstream, in two tiers:</p>
+      <ol class="steps">
+        <li><b>Subscription.</b> Requests rotate across your Claude Code logins.</li>
+        <li><b>API keys.</b> Only when every login failed or is rate limited, requests go to your API-key
+          providers, which rotate among themselves.</li>
+      </ol>
+      <p>A login that answered <code>429</code> is skipped until the reset time it announced (capped at 6
+        hours), so falling back costs no extra round trip. Ask for <code>provider/model</code>, such as
+        <code>sumopod/glm-5.3</code>, to skip the rotation.</p>
+    </section>
+
+    <section id="providers">
+      <h2>Providers</h2>
+      <p>The quickest way is the catalog OpenCode uses (models.dev): pick a provider, paste the key, choose
+        the default model. aswap fills in the URL and dialect and checks the key.</p>
+      <pre><code>aswap provider connect                 # search the catalog
+aswap provider connect zai             # start at one provider
+aswap provider connect openrouter --key sk-… --model anthropic/claude-sonnet-5 --agent opencode</code></pre>
+      <p>For a provider that is not in the catalog:</p>
+      <pre><code>aswap provider add aihubmix --url https://aihubmix.com/v1 --key sk-… \
+    --models "gemini-*" --default-model gemini-3-pro
+aswap provider add sumopod --url https://ai.sumopod.com --key sk-… --pick
+aswap provider models sumopod          # what the key can call
+aswap provider list                    # TIER column shows where each sits
+aswap provider remove aihubmix</code></pre>
+      <dl class="defs">
+        <dt><code>--default-model M</code></dt>
+        <dd>The model <code>round-robin</code> asks this provider for. A provider without one is not part of
+          <code>round-robin</code>.</dd>
+        <dt><code>--pick</code></dt>
+        <dd>List the upstream's models and choose the default and the routed ones by number.</dd>
+        <dt><code>--priority N</code></dt>
+        <dd>Move the provider to another tier; lower is tried first, <code>0</code> resets.</dd>
+        <dt><code>--key-env VAR</code></dt>
+        <dd>Read the key from an environment variable instead of storing it. Repeat it for several keys.</dd>
+        <dt><code>--type anthropic</code></dt>
+        <dd>The upstream speaks the Anthropic API instead of the OpenAI one.</dd>
+      </dl>
+      <p class="small">Keys stay in <code>~/.aswap/config.json</code>, mode 0600. Run
+        <code>aswap serve --restart</code> after a change.</p>
+    </section>
+
+    <section id="agents">
+      <h2>Point an agent at it</h2>
+      <p><code>aswap set</code> writes the proxy URL and client token into the agent's own config, so nothing
+        needs exporting. <code>aswap unset</code> takes it out again and leaves the rest of the file alone.</p>
+      <pre><code>aswap set pi           # ~/.pi/agent/models.json
+aswap set opencode     # ~/.config/opencode/opencode.json
+aswap set codex        # ~/.codex/config.toml
+aswap set claude       # ~/.claude/settings.json
+aswap set hermes       # ~/.hermes/config.yaml
+aswap set claude --model sumopod/glm-5.3   # one model instead of round-robin
+aswap set opencode --no-default            # register the proxy, keep the current model
+aswap unset --all</code></pre>
+    </section>
+
+    <section id="config">
+      <h2>Configuration</h2>
+      <p>Everything lives in <code>~/.aswap</code> (or <code>ASWAP_HOME</code>).</p>
+      <table>
+        <caption>Files</caption>
+        <thead><tr><th scope="col">File</th><th scope="col">Holds</th></tr></thead>
+        <tbody>
+          <tr><td><code>config.json</code></td><td>Profiles, options and providers. Mode 0600.</td></tr>
+          <tr><td><code>state.json</code></td><td>Recorded limits and when each profile was last used.</td></tr>
+          <tr><td><code>profiles/&lt;name&gt;</code></td><td>Claude Code config dir of each extra account.</td></tr>
+          <tr><td><code>codex/&lt;name&gt;</code></td><td><code>CODEX_HOME</code> of each Codex account.</td></tr>
+          <tr><td><code>proxy_token</code></td><td>The client token for <code>aswap serve</code>.</td></tr>
+          <tr><td><code>serve.pid</code>, <code>serve.log</code></td><td>The proxy daemon.</td></tr>
+          <tr><td><code>catalog.json</code></td><td>Provider catalog cache, one day.</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Options in config.json</caption>
+        <thead><tr><th scope="col">Key</th><th scope="col">Default</th><th scope="col">Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>auto_switch</code></td><td><code>true</code></td><td><code>false</code> only records limits and tells you.</td></tr>
+          <tr><td><code>resume_prompt</code></td><td>empty</td><td>Message sent after a switch, such as <code>"continue"</code>.</td></tr>
+          <tr><td><code>claude_bin</code>, <code>codex_bin</code>, <code>opencode_bin</code></td><td>from PATH</td><td>Which executable to start.</td></tr>
+          <tr><td><code>opencode_shared_server</code></td><td><code>false</code></td><td>Keep OpenCode's background server instead of <code>--standalone</code>.</td></tr>
+          <tr><td><code>quota_fallback</code></td><td><code>"1h"</code></td><td>How long an account rests after a quota error without a reset time.</td></tr>
+          <tr><td><code>proxy_addr</code></td><td><code>127.0.0.1:8787</code></td><td>Where <code>aswap serve</code> listens.</td></tr>
+          <tr><td><code>proxy_aliases</code></td><td>none</td><td>Your own model names, each an ordered list of <code>provider/model</code> targets.</td></tr>
+          <tr><td><code>telemetry</code></td><td>on</td><td>Set by <code>aswap telemetry on|off</code>.</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Environment variables</caption>
+        <thead><tr><th scope="col">Variable</th><th scope="col">Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>ASWAP_HOME</code></td><td>Use another folder than <code>~/.aswap</code>.</td></tr>
+          <tr><td><code>ASWAP_NO_UPDATE_CHECK=1</code></td><td>Do not check GitHub for a new release.</td></tr>
+          <tr><td><code>ASWAP_PROXY_TOKEN</code></td><td>Client token for the proxy instead of the stored one.</td></tr>
+          <tr><td><code>ASWAP_QUOTA_PROBE_EVERY</code></td><td>How often a run asks the usage API, such as <code>2m</code>. Default <code>45s</code>.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="updates">
+      <h2>Updates and telemetry</h2>
+      <p>Every run checks for a newer release in the background without delaying the tool.
+        <code>aswap update</code> installs it the way aswap was installed: <code>brew upgrade</code>,
+        <code>go install</code>, or by downloading the archive and checking its SHA-256. An apt install is
+        upgraded by apt (<code>sudo apt install --only-upgrade aswap</code>). <code>aswap update --check</code>
+        only says what it would do.</p>
+      <p>aswap counts installs with an anonymous ping, at most once an hour per event. The payload is the
+        version, the platform and a random install id; no keys, models, requests, account or machine names.</p>
+      <pre><code>aswap telemetry status
+aswap telemetry off</code></pre>
+    </section>
+
+    <section id="trouble">
+      <h2>Troubleshooting</h2>
+      <dl class="defs faq">
+        <dt>Claude Code shows "You've hit your limit" and does not exit</dt>
+        <dd>Since v0.15.0 the usage probe notices within 45 seconds and switches. On an older release aswap
+          waited for a transcript record that newer Claude Code versions no longer write: run
+          <code>aswap update</code>.</dd>
+        <dt>"aswap could not tell which session to continue, so it stays here"</dt>
+        <dd>The account filled up before this run wrote anything to a transcript, which can happen right
+          after the resume picker. Send a message, or start with <code>aswap run --resume &lt;id&gt;</code>.</dd>
+        <dt>"every account is at its usage limit"</dt>
+        <dd>The message names the earliest reset. If a recorded limit is out of date, <code>aswap reset</code>
+          clears it, or <code>aswap run --profile &lt;name&gt;</code> starts on one account anyway.</dd>
+        <dt>"skipping profile work: not signed in"</dt>
+        <dd>Run <code>aswap login work</code>. A login whose token expired shows as "not valid" in
+          <code>aswap status</code>.</dd>
+        <dt>A switch does not happen and the account uses an API key</dt>
+        <dd>The usage probe needs a Claude subscription login stored in the profile. With an API key only the
+          transcript record can trigger a switch.</dd>
+        <dt>A provider never answers <code>round-robin</code></dt>
+        <dd>It has no default model. Add one with <code>aswap provider add &lt;name&gt; --pick</code>, then
+          <code>aswap serve --restart</code>.</dd>
+      </dl>
+    </section>
+
+    <section id="reference">
+      <h2>Command reference</h2>
+      <table class="ref">
+        <thead><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
+        <tbody>
+          <tr><td><code>aswap init</code></td><td>Create <code>~/.aswap</code> with your current login as <code>main</code>.</td></tr>
+          <tr><td><code>aswap add &lt;name&gt; [--provider claude|codex|opencode]</code></td><td>Add an account and sign in. <code>--no-login</code> skips the sign-in; <code>--dir</code> reuses a folder.</td></tr>
+          <tr><td><code>aswap login &lt;name&gt;</code></td><td>Sign in again on a profile.</td></tr>
+          <tr><td><code>aswap status [--offline|--refresh]</code></td><td>Accounts, plans, tokens and limits.</td></tr>
+          <tr><td><code>aswap run [--profile P] [claude args]</code></td><td>Claude Code with automatic switching.</td></tr>
+          <tr><td><code>aswap codex [--profile P] [args]</code></td><td>The same for the Codex CLI.</td></tr>
+          <tr><td><code>aswap opencode [--profile P] [args]</code></td><td>The same for OpenCode.</td></tr>
+          <tr><td><code>aswap reset [name]</code></td><td>Forget recorded limits.</td></tr>
+          <tr><td><code>aswap sync</code></td><td>Re-link shared files in every profile.</td></tr>
+          <tr><td><code>aswap env &lt;name&gt;</code></td><td>Print the export line for a profile.</td></tr>
+          <tr><td><code>aswap remove &lt;name&gt;</code></td><td>Drop a profile; its folder is kept.</td></tr>
+          <tr><td><code>aswap serve [--daemon|--restart|--stop|--status]</code></td><td>The local proxy.</td></tr>
+          <tr><td><code>aswap provider connect|add|models|list|remove</code></td><td>Upstreams for the proxy.</td></tr>
+          <tr><td><code>aswap set &lt;agent&gt;</code> / <code>aswap unset &lt;agent&gt;</code></td><td>Point claude, codex, opencode, pi or hermes at the proxy, or back.</td></tr>
+          <tr><td><code>aswap update [--check]</code></td><td>Install the newest release.</td></tr>
+          <tr><td><code>aswap version</code></td><td>Print the version and check for a newer one.</td></tr>
+          <tr><td><code>aswap telemetry on|off|status</code></td><td>Anonymous install count.</td></tr>
+        </tbody>
+      </table>
+      <p class="small">Every command takes <code>--help</code>. A profile of another tool is written
+        <code>codex/work</code> where a name is ambiguous.</p>
+    </section>
+  </main>
+</div>
+
+<footer class="foot">
+  <p>aswap is MIT licensed and made by <a href="https://bill.web.id">Bill Tanthowi Jauhari</a>.
+    Found a mistake on this page? <a href="https://github.com/jauharibill/aswap/issues">Open an issue</a>.</p>
+  <p>Not affiliated with Anthropic, OpenAI or the OpenCode project. Claude and Claude Code are
+    trademarks of Anthropic; Codex is a trademark of OpenAI.</p>
+</footer>
+</body>
+</html>

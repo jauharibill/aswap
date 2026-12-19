@@ -16,9 +16,11 @@ that still has usage left, with the same options and the same conversation.
 No proxy, no API keys. aswap drives each tool's own CLI and its own resume:
 `claude --resume`, `codex resume` and `opencode --session`.
 
+Full usage guide: **[aswap.bill.web.id/docs](https://aswap.bill.web.id/docs/)**.
+
 | Tool | Accounts are | Limit comes from | Resumed with |
 | --- | --- | --- | --- |
-| Claude Code | one `CLAUDE_CONFIG_DIR` per account | `usage_limit_reached` in the session transcript | `claude --resume <id>` |
+| Claude Code | one `CLAUDE_CONFIG_DIR` per account | the account's usage API (`/api/oauth/usage`), and `usage_limit_reached` in the session transcript | `claude --resume <id>` |
 | Codex CLI | one `CODEX_HOME` per account | the refused request in the thread's rollout file | `codex resume <thread>` |
 | OpenCode | OpenCode's own accounts | `provider.quota` in the session database | `opencode --session <id>` |
 
@@ -46,8 +48,15 @@ again. aswap does that for you, as soon as the limit appears.
 
 ## Features
 
-- **Automatic account switch on usage limit**: watches the running session for
-  Claude Code's `usage_limit_reached` record and moves to the next account.
+- **Automatic account switch on usage limit**: asks each Claude account's usage
+  API how much is left (at start and every 45 seconds), and also watches the
+  session transcript for Claude Code's `usage_limit_reached` record. A full
+  account moves the session to the next one, even when Claude Code only shows
+  a "hit your limit" banner and keeps the session open.
+- **Starts on an account that has usage**: `aswap run` skips accounts the API
+  reports as full, instead of trusting limits recorded days ago.
+- **Resume picker included**: `claude --resume` with no id, `--fork-session`
+  and `/clear` are followed too; aswap finds the transcript the run writes.
 - **Same session, same options**: continues with `claude --resume <session>`
   and keeps your flags (`--model`, `--permission-mode`, `--add-dir`, …). Your
   first prompt is not sent twice.
@@ -254,8 +263,18 @@ directories (`aswap env <name>` prints the export line if you want to use one
 by hand).
 
 **Does aswap use a proxy or a provider API?**
-No. It starts the official `claude`, `codex` or `opencode` binary and reads
-the session logs they write locally. No traffic goes through aswap.
+`aswap run` uses no proxy. It starts the official `claude`, `codex` or
+`opencode` binary and reads the session logs they write locally; your
+conversation never goes through aswap. For Claude Code it also asks
+`api.anthropic.com/api/oauth/usage` with the account's own login how much
+usage is left (the same answer `/usage` shows). That call only reads, and
+never refreshes the token, so a running Claude Code session is not signed out.
+
+**Claude Code showed "You've hit your limit" but did not exit. Will aswap notice?**
+Yes, since v0.15.0. Claude Code can show the banner without writing anything
+to the transcript, so aswap asks the usage API every 45 seconds and switches
+when the account reads 100%. Older releases waited for a transcript record
+that never came; run `aswap update`.
 
 **Does it work with Codex and OpenCode too?**
 Yes, with `aswap codex …` and `aswap opencode …`. Each tool keeps its own
@@ -290,13 +309,25 @@ of the same name for its config profiles: pass that one after `--`, or as
   `--resume` work across accounts.
 - `.claude.json` stays per profile (it holds the login). `aswap sync` and every
   `aswap run` copy the user MCP servers and per-folder trust from `~/.claude.json` into it.
+- Before starting, `aswap run` asks each account's usage API
+  (`GET api.anthropic.com/api/oauth/usage`, with that profile's Claude Code
+  login) and starts on the first one whose 5-hour and weekly windows are
+  below 100%. When the API cannot be asked (no stored login, expired token,
+  no network) the limits in `~/.aswap/state.json` decide instead.
 - `aswap run` gives a new conversation its own `--session-id` (or uses the id from
-  `--resume <id>`, or the newest session for `-c`) and watches only that
-  `projects/<cwd>/<id>.jsonl`, so other sessions in the same folder never trigger a switch.
-  Claude Code writes a record with `"apiError":"usage_limit_reached"` and
-  `quotaLimits.resetsAt` when an account runs out. aswap saves the reset time in
+  `--resume <id>`, or the newest session for `-c`) and watches that
+  `projects/<cwd>/<id>.jsonl`, plus other transcripts of the same account in
+  that folder (so `/clear` is covered); sessions of other accounts never
+  trigger a switch. Without an id (the resume picker, `--fork-session`, a
+  session name), it adopts the transcript Claude Code writes during the run.
+- Two signals stop the run. Claude Code may write a record with
+  `"apiError":"usage_limit_reached"` and `quotaLimits.resetsAt`; and every
+  45 seconds the usage API is asked again, which catches the limit Claude
+  Code only shows as a banner. Either way aswap saves the reset time in
   `~/.aswap/state.json`, sends claude SIGTERM, and starts
   `claude <same options> --resume <session>` on the next profile.
+- The usage probe never refreshes a token: a refresh rotates the refresh
+  token, and a Claude Code session already running would be signed out.
 
 ## Updates
 
@@ -320,9 +351,14 @@ unversioned `dev` builds never check on their own.
 
 - Each profile is used at most once per run. When every account is limited,
   aswap stays on the current one and tells you the first reset time.
-- After `/clear` (new session id), the resume picker (`-r` with no id) or
-  `--fork-session`, aswap does not know the session id and stops watching that run.
-  The same goes for `codex resume` with the picker, and for `codex fork`.
+- The usage probe needs a Claude Code login stored in the profile. With an
+  API key, or a login whose token has expired, aswap falls back to the
+  transcript records and `state.json`.
+- In a run started from the resume picker (or `--fork-session`), a limit
+  found by the probe before Claude Code has written to the transcript has no
+  session to resume yet: aswap says so and stays. As soon as the run writes
+  a message, the next probe switches normally.
+- `codex resume` with the picker, and `codex fork`, are not watched.
 - `-p/--print` and `--worktree` runs pick an account but do not switch mid-run.
   A `-p` run still records the limit it hits, so the next run starts elsewhere.
 - If Claude Code rewrites `settings.json` in a profile instead of writing
