@@ -339,21 +339,21 @@ unversioned `dev` builds never check on their own.
   one hour before trying that account again; change it with
   `"quota_fallback": "30m"`.
 
-## Anonymous usage statistics (off by default)
+## Anonymous usage statistics
 
-aswap never phones home on a fresh install. To be counted, run:
-
-```sh
-aswap telemetry on
-```
-
-After that, starting a tool (`aswap run`, `codex`, `opencode`) and
-checking for updates sends at most one ping per hour to
+aswap counts its installs with an anonymous ping. By default it is on:
+starting a tool (`aswap run`, `codex`, `opencode`) and checking for
+updates send at most one ping per hour to
 `https://aswap.bill.web.id/ping`. The whole payload is the aswap
 version, the platform and a random install id kept in
 `~/.aswap/config.json`. No API keys, model names, requests, account or
-machine names ever leave the machine. `aswap telemetry off` stops the
-pings; `aswap telemetry status` says whether they are on.
+machine names ever leave the machine.
+
+```sh
+aswap telemetry off      # stop being counted
+aswap telemetry on       # start again
+aswap telemetry status   # say where the pings go
+```
 
 ## Related
 

@@ -17,14 +17,30 @@ func testHome(t *testing.T) {
 	t.Setenv("ASWAP_HOME", t.TempDir())
 }
 
-func TestPingIsOffByDefault(t *testing.T) {
+func TestPingIsOnByDefault(t *testing.T) {
 	testHome(t)
 	hits := 0
 	t.Setenv("ASWAP_PING_URL", pingServer(t, &hits))
 	Ping(&config.Config{}, "run")
+	Ping(&config.Config{Telemetry: ptr(true)}, "codex")
+	if hits != 2 {
+		t.Fatalf("default (nil) and explicit on must ping, got %d", hits)
+	}
+	Ping(&config.Config{Telemetry: ptr(false)}, "opencode")
 	Ping(nil, "run")
-	if hits != 0 {
-		t.Fatalf("off (or nil config) must not ping, got %d", hits)
+	if hits != 2 {
+		t.Fatalf("an explicit off (and a nil config) must not ping, got %d", hits)
+	}
+}
+
+func TestPingCreatesTheInstallID(t *testing.T) {
+	testHome(t)
+	hits := 0
+	t.Setenv("ASWAP_PING_URL", pingServer(t, &hits))
+	cfg := &config.Config{}
+	Ping(cfg, "run")
+	if hits != 1 || cfg.InstallID == "" {
+		t.Fatalf("hits=%d id=%q; a first ping must create an id", hits, cfg.InstallID)
 	}
 }
 
@@ -32,7 +48,7 @@ func TestPingSendsVersionPlatformAndID(t *testing.T) {
 	testHome(t)
 	var got atomic.Value
 	t.Setenv("ASWAP_PING_URL", pingServer(t, nil, func(r *http.Request) { got.Store(r.URL.RawQuery) }))
-	cfg := &config.Config{Telemetry: true, InstallID: "11111111-2222-4333-8444-555555555555"}
+	cfg := &config.Config{Telemetry: ptr(true), InstallID: "11111111-2222-4333-8444-555555555555"}
 	Ping(cfg, "run")
 	q := got.Load()
 	if q == nil {
@@ -54,7 +70,7 @@ func TestPingCapsAtOnePerHour(t *testing.T) {
 	testHome(t)
 	hits := 0
 	t.Setenv("ASWAP_PING_URL", pingServer(t, &hits))
-	cfg := &config.Config{Telemetry: true, InstallID: "x"}
+	cfg := &config.Config{Telemetry: ptr(true), InstallID: "x"}
 	Ping(cfg, "run")
 	Ping(cfg, "run")
 	Ping(cfg, "codex") // another event may ping at once
@@ -72,6 +88,8 @@ func TestNewIDIsUUIDShaped(t *testing.T) {
 		t.Fatal("ids must differ")
 	}
 }
+
+func ptr(v bool) *bool { return &v }
 
 // pingServer starts a counting /ping; when record is given it is called
 // with every request.

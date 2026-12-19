@@ -77,8 +77,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap update [--check]     install the newest release the way aswap was installed
                              (Homebrew, go install or release binary); --check only checks
   aswap telemetry on|off|status
-                             anonymous, opt-in usage ping: version, platform
-                             and a random install id, nothing else
+                             anonymous usage pings (on by default): version,
+                             platform and a random install id, nothing else
 
 A profile of another tool is written "codex/work" where a name is ambiguous.
 For OpenCode, add an account that "opencode auth list" already shows:

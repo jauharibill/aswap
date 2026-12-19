@@ -1,8 +1,8 @@
-// Package telemetry sends an anonymous, opt-in ping so the project can
-// count how many people use aswap. Nothing is sent before `aswap
-// telemetry on`; the payload carries only the running version, the
-// platform, a random install id and the event name. API keys, model
-// names and request contents never leave the machine.
+// Package telemetry sends an anonymous ping so the project can count
+// how many people use aswap. It is on by default; `aswap telemetry off`
+// stops it. The payload carries only the running version, the platform,
+// a random install id and the event name. API keys, model names and
+// request contents never leave the machine.
 package telemetry
 
 import (
@@ -26,8 +26,17 @@ var endpoint = "https://aswap.bill.web.id/ping"
 // hourly is how often one event may ping again.
 const hourly = time.Hour
 
-// On reports whether telemetry is turned on in the config.
-func On(cfg *config.Config) bool { return cfg != nil && cfg.Telemetry }
+// On reports whether telemetry is on: the default (no preference in
+// the config) counts, and only an explicit off does not.
+func On(cfg *config.Config) bool {
+	return cfg != nil && (cfg.Telemetry == nil || *cfg.Telemetry)
+}
+
+// SetTelemetry stores an explicit on or off in the config.
+func SetTelemetry(cfg *config.Config, on bool) {
+	v := on
+	cfg.Telemetry = &v
+}
 
 // NewID is the random install id `aswap telemetry on` stores.
 func NewID() string {
@@ -48,6 +57,12 @@ func NewID() string {
 func Ping(cfg *config.Config, event string) {
 	if !On(cfg) {
 		return
+	}
+	// Counting needs an install id; make one up on the first ping and
+	// keep it with the config.
+	if cfg.InstallID == "" {
+		cfg.InstallID = NewID()
+		_ = cfg.Save()
 	}
 	// An hourly cap keeps one long session from flooding the log; a
 	// missed ping because aswap exited first loses nothing that matters.

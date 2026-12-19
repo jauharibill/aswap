@@ -101,11 +101,11 @@ type Config struct {
 	// goes to the next target; a failed target falls through to the
 	// next one.
 	ProxyAliases map[string][]string `json:"proxy_aliases,omitempty"`
-	// Telemetry, when true, lets aswap send an anonymous ping (version,
-	// platform, random install id, event) so the project can count its
-	// users. Off by default; `aswap telemetry on` turns it on and
-	// creates InstallID.
-	Telemetry bool `json:"telemetry,omitempty"`
+	// Telemetry, when nil (the default) or true, lets aswap send an
+	// anonymous ping (version, platform, random install id, event) so
+	// the project can count its users. `aswap telemetry off` stores an
+	// explicit false; `on` stores true.
+	Telemetry *bool `json:"telemetry,omitempty"`
 	// InstallID is a random UUID-shaped string stored with the config.
 	// It counts installs without identifying anyone.
 	InstallID string `json:"install_id,omitempty"`
