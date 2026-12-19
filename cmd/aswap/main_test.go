@@ -549,7 +549,7 @@ func TestTailLines(t *testing.T) {
 }
 
 func TestUpdateRejectsAnUnknownFlagBeforeTouchingTheNetwork(t *testing.T) {
-	if rc, err := cmdUpdate([]string{"--bogus"}); err == nil || rc == 0 {
+	if rc, err := cmdUpdate(&config.Config{}, []string{"--bogus"}); err == nil || rc == 0 {
 		t.Fatalf("rc=%d err=%v", rc, err)
 	}
 }

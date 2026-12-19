@@ -101,6 +101,14 @@ type Config struct {
 	// goes to the next target; a failed target falls through to the
 	// next one.
 	ProxyAliases map[string][]string `json:"proxy_aliases,omitempty"`
+	// Telemetry, when true, lets aswap send an anonymous ping (version,
+	// platform, random install id, event) so the project can count its
+	// users. Off by default; `aswap telemetry on` turns it on and
+	// creates InstallID.
+	Telemetry bool `json:"telemetry,omitempty"`
+	// InstallID is a random UUID-shaped string stored with the config.
+	// It counts installs without identifying anyone.
+	InstallID string `json:"install_id,omitempty"`
 }
 
 // Provider API dialects. An OpenAI-dialect upstream speaks
@@ -406,6 +414,9 @@ type Limit struct {
 type State struct {
 	Limits  map[string]Limit     `json:"limits"`
 	LastUse map[string]time.Time `json:"last_use,omitempty"`
+	// LastPing records when telemetry last reported each event, so one
+	// long session pings at most hourly.
+	LastPing map[string]time.Time `json:"last_ping,omitempty"`
 }
 
 // Limited reports whether profile name is still limited at now.
@@ -439,6 +450,9 @@ func UpdateState(fn func(*State)) (State, error) {
 	}
 	if s.LastUse == nil {
 		s.LastUse = map[string]time.Time{}
+	}
+	if s.LastPing == nil {
+		s.LastPing = map[string]time.Time{}
 	}
 	if fn == nil {
 		return s, nil

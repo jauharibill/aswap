@@ -26,6 +26,7 @@ import (
 	"github.com/jauharibill/aswap/internal/provider"
 	"github.com/jauharibill/aswap/internal/proxy"
 	"github.com/jauharibill/aswap/internal/run"
+	"github.com/jauharibill/aswap/internal/telemetry"
 	"github.com/jauharibill/aswap/internal/update"
 
 	// The adapters register themselves with the provider package.
@@ -75,6 +76,9 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap version              print the version and check for a newer release
   aswap update [--check]     install the newest release the way aswap was installed
                              (Homebrew, go install or release binary); --check only checks
+  aswap telemetry on|off|status
+                             anonymous, opt-in usage ping: version, platform
+                             and a random install id, nothing else
 
 A profile of another tool is written "codex/work" where a name is ambiguous.
 For OpenCode, add an account that "opencode auth list" already shows:
@@ -92,6 +96,7 @@ func main() {
 		fmt.Print(usage)
 		os.Exit(2)
 	}
+
 	code, err := dispatch(os.Args[1], os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aswap:", err)
@@ -108,8 +113,6 @@ func dispatch(cmd string, args []string) (int, error) {
 		return 0, cmdInit()
 	case "version", "--version", "-v":
 		return 0, cmdVersion()
-	case "update", "upgrade", "self-update":
-		return cmdUpdate(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0, nil
@@ -117,7 +120,7 @@ func dispatch(cmd string, args []string) (int, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		switch cmd {
-		case "serve", "proxy", "set", "connect", "unset", "disconnect", "provider", "providers":
+		case "serve", "proxy", "set", "connect", "unset", "disconnect", "provider", "providers", "telemetry", "update", "upgrade", "self-update":
 			cfg = defaultConfig()
 		default:
 			return 1, err
@@ -139,6 +142,7 @@ func dispatch(cmd string, args []string) (int, error) {
 			cmd = config.Claude
 		}
 		opts.Kind = cmd
+		telemetry.Ping(cfg, "run")
 		upd := update.Start(printNotice)
 		code, err := run.Run(cfg, opts, rest)
 		upd.Finish(printNotice, 2*time.Second)
@@ -153,6 +157,10 @@ func dispatch(cmd string, args []string) (int, error) {
 		return cmdUnset(cfg, args)
 	case "provider", "providers":
 		return cmdProvider(cfg, args)
+	case "telemetry":
+		return cmdTelemetry(cfg, args)
+	case "update", "upgrade", "self-update":
+		return cmdUpdate(cfg, args)
 	case "reset":
 		return 0, cmdReset(cfg, args)
 	case "env":
@@ -188,7 +196,7 @@ func cmdVersion() error {
 	return nil
 }
 
-func cmdUpdate(args []string) (int, error) {
+func cmdUpdate(cfg *config.Config, args []string) (int, error) {
 	checkOnly := false
 	for _, a := range args {
 		switch a {
@@ -198,6 +206,7 @@ func cmdUpdate(args []string) (int, error) {
 			return 2, fmt.Errorf("usage: aswap update [--check]")
 		}
 	}
+	telemetry.Ping(cfg, "update")
 	cur := update.Current()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
