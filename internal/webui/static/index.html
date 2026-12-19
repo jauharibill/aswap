@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>aswap serve</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">aswap</span>
+  <span class="dim" id="hdr-version"></span>
+  <span class="grow"></span>
+  <button id="btn-restart" class="btn" type="button" hidden>Restart proxy</button>
+  <form method="post" action="/logout" class="inline">
+    <button class="btn ghost" type="submit">Sign out</button>
+  </form>
+</header>
+
+<p class="note" id="note" hidden></p>
+
+<main>
+  <p class="hint" id="load-state">Reading the config…</p>
+
+  <section id="sec-overview" hidden>
+    <h2>Proxy</h2>
+    <p id="ov-lines" class="facts"></p>
+  </section>
+
+  <section id="sec-logins" hidden>
+    <h2>Claude logins</h2>
+    <p class="hint">Accounts on this machine that the <code>claude</code> provider
+    uses. Add one from a terminal: <code>aswap add</code> then <code>aswap login</code>
+    (the sign-in itself opens a browser, so it is not done here).</p>
+    <table id="tbl-logins"></table>
+  </section>
+
+  <section id="sec-providers" hidden>
+    <h2>Providers</h2>
+    <p class="hint">Upstreams the proxy forwards to, in tier order: a lower
+    number is tried first.</p>
+    <table id="tbl-providers"></table>
+    <details>
+      <summary>Add or edit a provider</summary>
+      <form id="frm-provider">
+        <div class="grid">
+          <label>Name <input name="name" required spellcheck="false" placeholder="sumopod"></label>
+          <label>Type
+            <select name="type">
+              <option value="openai">openai</option>
+              <option value="anthropic">anthropic</option>
+            </select>
+          </label>
+          <label class="wide">Base URL <input name="base_url" type="url" spellcheck="false" placeholder="https://host/v1"></label>
+          <label class="wide">API key <input name="api_key" type="password" autocomplete="off" placeholder="leaving this empty keeps the stored key"></label>
+          <label class="wide">Key env vars (comma separated, tried in order) <input name="key_envs" spellcheck="false" placeholder="SUMOPOD_API_KEY"></label>
+          <label class="wide">Models (comma separated globs) <input name="models" spellcheck="false" placeholder="gemini-*, claude-sonnet-*"></label>
+          <label>Model for round-robin <input name="default_model" spellcheck="false" placeholder="gemini-3-pro"></label>
+          <label>Priority (0 = default) <input name="priority" type="number" min="0" max="99" value="0"></label>
+        </div>
+        <p class="hint">Extra request headers are a job for
+        <code>aswap provider add &lt;name&gt; --header "K: V"</code>.</p>
+        <div class="row">
+          <button type="submit">Save provider</button>
+          <button type="button" id="btn-provider-clear" class="ghost">Clear form</button>
+        </div>
+      </form>
+    </details>
+  </section>
+
+  <section id="sec-aliases" hidden>
+    <h2>Aliases</h2>
+    <p class="hint">Model names clients can ask for. Targets are tried in order;
+    the first tier also rotates per request. <code>round-robin</code> is built in.</p>
+    <table id="tbl-aliases"></table>
+    <details>
+      <summary>Add an alias</summary>
+      <form id="frm-alias">
+        <div class="grid">
+          <label>Name <input name="name" required spellcheck="false" placeholder="fast"></label>
+          <label class="wide">Targets (comma separated) <input name="targets" required spellcheck="false" placeholder="deepseek/deepseek-chat, claude/claude-sonnet-4-5"></label>
+        </div>
+        <div class="row"><button type="submit">Save alias</button></div>
+      </form>
+    </details>
+  </section>
+
+  <section id="sec-settings" hidden>
+    <h2>Settings</h2>
+    <form id="frm-settings">
+      <div class="grid">
+        <label>Listen address <input name="proxy_addr" spellcheck="false" placeholder="127.0.0.1:8787"></label>
+        <label>Quota fallback <input name="quota_fallback" spellcheck="false" placeholder="1h"></label>
+        <label class="wide">Resume prompt (sent after a switch; empty = you type) <input name="resume_prompt" placeholder="continue"></label>
+        <label class="check"><input type="checkbox" name="telemetry"> Anonymous usage ping (version, platform, random id)</label>
+      </div>
+      <div class="row"><button type="submit">Save settings</button></div>
+    </form>
+  </section>
+</main>
+</body>
+</html>

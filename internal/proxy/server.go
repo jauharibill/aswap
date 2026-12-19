@@ -28,6 +28,9 @@ type Server struct {
 	// Token, when set, must be presented by clients as a bearer token or
 	// x-api-key. Upstream credentials are never taken from the client.
 	Token string
+	// Web, when set, is the local setup UI served on "/": it gets every
+	// path the proxy does not claim, so the API routes keep precedence.
+	Web http.Handler
 	// Verbose logs every proxied request.
 	Verbose bool
 	Logf    func(format string, args ...any)
@@ -99,6 +102,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/responses", func(w http.ResponseWriter, r *http.Request) {
 		s.handle(w, r, config.APIOpenAI, "/v1/responses")
 	})
+	if s.Web != nil {
+		mux.Handle("/", s.Web)
+	}
 	return mux
 }
 

@@ -148,7 +148,9 @@ aswap run         # use instead of claude</code></pre>
       (<code>/v1/chat/completions</code>, <code>/v1/responses</code>) and the Anthropic
       (<code>/v1/messages</code>) API. It forwards each request to the upstream that owns the model,
       with credentials from your Claude Code login, your environment or aswap's own config.
-      Keys sent by a client are never forwarded.</p>
+      Keys sent by a client are never forwarded. While it runs, the same port serves a setup
+      page at <code>http://127.0.0.1:8787/</code>, opened with the generated client token, for
+      providers, aliases and settings.</p>
     <div class="split">
       <div>
         <h3>The <code>round-robin</code> model has two tiers</h3>

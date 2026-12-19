@@ -217,6 +217,16 @@ aswap serve --stop
 aswap serve --verbose       # log each request</code></pre>
       <p>Clients authenticate with the token in <code>~/.aswap/proxy_token</code>, created on first run
         (override with <code>ASWAP_PROXY_TOKEN</code>). Keys sent by a client are never forwarded upstream.</p>
+      <h3>Setup in the browser</h3>
+      <p>While the proxy runs, its port also serves a setup page. Its password is the same generated client
+        token, so there is one secret to know, not two.</p>
+      <pre><code>aswap serve --daemon        # then open http://127.0.0.1:8787/ and sign in</code></pre>
+      <p>The page lists the providers with their tier, key state and models, and every Claude Code login with
+        its expiry. It adds, edits and removes providers and <code>proxy_aliases</code>, changes the listen
+        address, quota fallback, resume prompt and telemetry, and restarts the proxy when it runs as a daemon.
+        Every change is written to the same <code>~/.aswap/config.json</code> the CLI edits. Signing in to a
+        Claude account still happens in a terminal (<code>aswap add</code>, <code>aswap login</code>); the page
+        only reports those logins.</p>
       <h3>The <code>round-robin</code> model</h3>
       <p>Ask for <code>round-robin</code> and aswap picks the upstream, in two tiers:</p>
       <ol class="steps">
@@ -370,7 +380,7 @@ aswap telemetry off</code></pre>
           <tr><td><code>aswap sync</code></td><td>Re-link shared files in every profile.</td></tr>
           <tr><td><code>aswap env &lt;name&gt;</code></td><td>Print the export line for a profile.</td></tr>
           <tr><td><code>aswap remove &lt;name&gt;</code></td><td>Drop a profile; its folder is kept.</td></tr>
-          <tr><td><code>aswap serve [--daemon|--restart|--stop|--status]</code></td><td>The local proxy.</td></tr>
+          <tr><td><code>aswap serve [--daemon|--restart|--stop|--status]</code></td><td>The local proxy, and its setup page on the same port.</td></tr>
           <tr><td><code>aswap provider connect|add|models|list|remove</code></td><td>Upstreams for the proxy.</td></tr>
           <tr><td><code>aswap set &lt;agent&gt;</code> / <code>aswap unset &lt;agent&gt;</code></td><td>Point claude, codex, opencode, pi or hermes at the proxy, or back.</td></tr>
           <tr><td><code>aswap update [--check]</code></td><td>Install the newest release.</td></tr>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>aswap sign in</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="gate">
+<main>
+  <h1>aswap</h1>
+  <!--error-->
+  <form method="post" action="/login">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit">Sign in</button>
+  </form>
+  <p class="hint">The password is the client token aswap serve printed when it
+  started. It is also kept in <code>~/.aswap/proxy_token</code>.</p>
+</main>
+</body>
+</html>

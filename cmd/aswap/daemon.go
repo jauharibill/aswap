@@ -277,6 +277,22 @@ func healthPID(addr string) (pid int, ok bool) {
 	return body.PID, true
 }
 
+// restartServeFromWeb hands the port over to a fresh `aswap serve
+// --restart` and lets this process shut down. Only a daemon child may
+// do this: a foreground serve belongs to the terminal it runs in.
+func restartServeFromWeb() error {
+	if os.Getenv(daemonEnv) != "1" {
+		return errors.New("this serve is not a background daemon; stop it (Ctrl-C) and start it again with `aswap serve --daemon` to pick up changes")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	child := exec.Command(exe, "serve", "--restart")
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return child.Start()
+}
+
 // tailLines is the last n lines of path, for a startup failure.
 func tailLines(path string, n int) string {
 	b, err := os.ReadFile(path)

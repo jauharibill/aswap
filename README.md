@@ -72,7 +72,9 @@ again. aswap does that for you, as soon as the limit appears.
   the OpenAI and the Anthropic wire format. Model `round-robin` rotates across
   your Claude Code logins and only falls back to API-key providers when they
   fail or are rate limited. `aswap set` points pi, opencode, Codex, Claude Code
-  and Hermes Agent at it without any environment variables.
+  and Hermes Agent at it without any environment variables. The same port
+  serves a setup page, opened with the generated client token, for adding
+  providers and changing settings without the terminal.
 - macOS and Linux, a single Go binary, installable with Homebrew.
   (OpenCode support also needs the `sqlite3` command, to read its session
   database.)
@@ -249,6 +251,29 @@ Providers are read when the daemon starts, so after changing one:
 aswap serve --restart             # stop, then start again on the same address
 aswap serve --restart --addr 127.0.0.1:9000
 ```
+
+### Setup in the browser
+
+While `aswap serve` runs, its port also answers the setup page at
+`http://127.0.0.1:8787/`. The password is the generated client token the
+server prints (`~/.aswap/proxy_token`), so there is one secret to keep, not
+two. The page lists the providers, their tier and whether a key is set, the
+Claude Code logins and their expiry, and it edits the same
+`~/.aswap/config.json` the CLI does:
+
+- add, edit or remove a provider (name, type, base URL, key or key env vars,
+  models, default model, priority)
+- add or remove `proxy_aliases`
+- change the listen address, quota fallback, resume prompt and telemetry
+- restart the proxy when `aswap serve --daemon` started it, so changes apply
+
+```sh
+aswap serve --daemon      # then open http://127.0.0.1:8787/ and sign in
+```
+
+Logging into a Claude account still happens in the terminal (`aswap add`,
+`aswap login`), because the sign-in opens a browser page of its own. The page
+only shows which logins this machine already has.
 
 ## FAQ
 

@@ -28,6 +28,7 @@ import (
 	"github.com/jauharibill/aswap/internal/run"
 	"github.com/jauharibill/aswap/internal/telemetry"
 	"github.com/jauharibill/aswap/internal/update"
+	"github.com/jauharibill/aswap/internal/webui"
 
 	// The adapters register themselves with the provider package.
 	_ "github.com/jauharibill/aswap/internal/provider/claude"
@@ -55,7 +56,8 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
   aswap opencode [--profile P] [opencode args…]  the same for OpenCode
   aswap serve [--addr 127.0.0.1:8787] [--verbose] [--daemon|--restart]
                              local proxy for OpenAI- and Anthropic-style
-                             API clients, routed to your providers
+                             API clients, routed to your providers; a
+                             setup page is served on the same port
   aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME]
                              point claude, codex, opencode or pi at the proxy
   aswap unset <agent> [--all] remove aswap's provider from that agent, so it
@@ -174,6 +176,15 @@ func dispatch(cmd string, args []string) (int, error) {
 
 func printNotice(s string) { fmt.Fprintln(os.Stderr, s) }
 
+// versionOrDev names the running build for the setup UI: the release
+// version when one was linked in, "dev" for a local build.
+func versionOrDev() string {
+	if version == "" {
+		return "dev"
+	}
+	return version
+}
+
 func cmdVersion() error {
 	cur := update.Current()
 	fmt.Println("aswap", cur)
@@ -261,7 +272,10 @@ so a changed config or a new provider is picked up.
 
 A client token is generated at first run and kept in
 ~/.aswap/proxy_token. Override it with ASWAP_PROXY_TOKEN, or disable the
-check with --no-token (only sensible on a machine only you use).
+check with --no-token (only sensible on a machine only you use). The
+same token is the password of the setup web UI served on the same port:
+open http://127.0.0.1:8787/ in a browser while serve is running to list
+and edit providers, aliases and settings.
 
 Point an agent at this proxy without exporting anything:
   aswap set claude | codex | opencode | pi
@@ -376,6 +390,15 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	}
 	srv.Token = token
 
+	// The setup UI lives on the same port. Its password is the same
+	// generated token clients use, so there is one secret to know.
+	ui := webui.New(token, addr, versionOrDev())
+	ui.ClaudeDirs = claudeDirs(cfg)
+	if os.Getenv(daemonEnv) == "1" {
+		ui.Restart = restartServeFromWeb
+	}
+	srv.Web = ui
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -393,8 +416,13 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	if token != "" {
 		tokenLine = token + "   (stored in " + tokenSource + ")"
 	}
+	uiLine := "http://" + addr + "/   (password: the client token above)"
+	if token == "" {
+		uiLine = "http://" + addr + "/   (no password: --no-token)"
+	}
 	fmt.Printf(`aswap proxy on http://%s
 client token: %s
+web setup UI: %s
 
 Claude Code (Anthropic API):
   export ANTHROPIC_BASE_URL=http://%s
@@ -418,7 +446,12 @@ Only configured credentials are used: API keys from the environment and
 the Claude Code login on this machine ("claude" provider). Credentials
 sent by a client are never forwarded upstream. Point an agent at it with:
 aswap set claude|codex|opencode|pi
-`, addr, tokenLine, addr, token, addr, token, addr, srv.Summary(ctx))
+
+The web setup UI lists the providers and Claude logins this proxy uses,
+and adds, edits or removes providers, aliases and settings in the same
+config.json the CLI edits. Restart from the UI (or with "aswap serve
+--restart") for a change to take effect.
+`, addr, tokenLine, uiLine, addr, token, addr, token, addr, srv.Summary(ctx))
 	return 0, <-served
 }
 
