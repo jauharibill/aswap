@@ -1,10 +1,14 @@
 package run_test
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,6 +233,129 @@ wait $sleeper
 	}
 	if _, limited := s.Limited("main", time.Now()); !limited {
 		t.Errorf("profile main should be recorded as limited: %+v", s.Limits)
+	}
+}
+
+// Claude Code shows a "hit your limit" banner and keeps the session
+// open without writing anything to the transcript, so aswap asks the
+// account's API how much usage is left instead: at start, it skips
+// accounts the API says are full; mid-run, a probe that finds a full
+// account moves the session to one with usage. No transcript record
+// is involved.
+func TestClaudeUsesTheUsageAPIWhenNoTranscriptRecordIsWritten(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	mainClaude := filepath.Join(home, "main-claude")
+	t.Setenv("ASWAP_MAIN_CLAUDE_DIR", mainClaude)
+	t.Setenv("ASWAP_MAIN_CLAUDE_JSON", filepath.Join(home, "main.claude.json"))
+	if err := os.MkdirAll(filepath.Join(mainClaude, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "main.claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// One stored login per profile, so the usage probe has a token.
+	for dir, tok := range map[string]string{
+		"claude-a": "tok-a", "claude-b": "tok-b", "claude-c": "tok-c",
+	} {
+		p := filepath.Join(home, dir)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cred := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"%s","refreshToken":"","expiresAt":%d}}`,
+			tok, time.Now().Add(24*time.Hour).UnixMilli())
+		if err := os.WriteFile(filepath.Join(p, ".credentials.json"), []byte(cred), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	full := `{"five_hour":{"utilization_precise":100,"resets_at":"2026-12-19T13:30:00Z"},"seven_day":{"utilization_precise":9}}`
+	open := `{"five_hour":{"utilization_precise":40,"resets_at":"2026-12-19T13:30:00Z"},"seven_day":{"utilization_precise":9}}`
+	hits := map[string]int{}
+	var hitsMu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		hitsMu.Lock()
+		hits[tok]++
+		n := hits[tok]
+		hitsMu.Unlock()
+		// a is spent; b spends itself on the second probe; c has usage.
+		if tok == "tok-a" || (tok == "tok-b" && n > 1) {
+			fmt.Fprint(w, full)
+		} else {
+			fmt.Fprint(w, open)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ASWAP_USAGE_URL", srv.URL)
+	t.Setenv("ASWAP_QUOTA_PROBE_EVERY", "1s")
+
+	log := filepath.Join(home, "claude.log")
+	// The stand-in claude writes no limit record at all: it answers
+	// auth questions, resumes instantly, and otherwise just waits.
+	writeScript(t, filepath.Join(home, "claude"), `
+echo "ARGS:$* DIR=$CLAUDE_CONFIG_DIR" >> `+log+`
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true,"authMethod":"claude.ai","email":"t@example.com","subscriptionType":"max"}'; exit 0 ;;
+esac
+case "$*" in
+  *--resume*) exit 0 ;;
+esac
+trap 'kill $sleeper 2>/dev/null; exit 0' TERM
+sleep 30 &
+sleeper=$!
+wait $sleeper
+`)
+
+	cfg := &config.Config{
+		AutoSwitch: true,
+		ClaudeBin:  filepath.Join(home, "claude"),
+		Profiles: []config.Profile{
+			{Name: "main", Dir: filepath.Join(home, "claude-a")},
+			{Name: "work", Dir: filepath.Join(home, "claude-b")},
+			{Name: "extra", Dir: filepath.Join(home, "claude-c")},
+		},
+	}
+	done := make(chan int, 1)
+	go func() {
+		code, err := run.Run(cfg, run.Options{}, []string{"--model", "opus"})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- code
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("aswap did not finish: the usage probe should have moved it to the account with usage left")
+	}
+
+	var runs []string
+	for _, l := range runLog(t, log) {
+		if !strings.Contains(l, "auth status") {
+			runs = append(runs, l)
+		}
+	}
+	if len(runs) != 2 {
+		t.Fatalf("expected exactly two runs, got %d: %v", len(runs), runs)
+	}
+	if !strings.Contains(runs[0], "DIR="+filepath.Join(home, "claude-b")) {
+		t.Errorf("the API says main is spent, so the run should start on work: %s", runs[0])
+	}
+	if !strings.Contains(runs[1], "DIR="+filepath.Join(home, "claude-c")) || !strings.Contains(runs[1], "--resume") {
+		t.Errorf("mid-run the probe finds work spent, so the session continues on extra: %s", runs[1])
+	}
+	s, err := config.UpdateState(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, limited := s.Limited("main", time.Now()); !limited {
+		t.Errorf("main should be recorded as limited from the start probe: %+v", s.Limits)
+	}
+	if _, limited := s.Limited("work", time.Now()); !limited {
+		t.Errorf("work should be recorded as limited from the mid-run probe: %+v", s.Limits)
 	}
 }
 

@@ -4,6 +4,7 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -51,7 +52,15 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 	}
 	bin := pr.Bin(cfg)
 
-	cur, err := startProfile(cfg, profiles, opts)
+	// Probing asks the account's API how much usage it has left, so
+	// aswap does not trust limits that may be out of date. Only some
+	// providers can do it (Claude Code's /usage endpoint).
+	var prober provider.QuotaProber
+	if p, ok := pr.(provider.QuotaProber); ok {
+		prober = p
+	}
+
+	cur, err := startProfile(cfg, profiles, opts, prober)
 	if err != nil {
 		return 1, err
 	}
@@ -107,7 +116,7 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 
-		next, lim, switching := waitChild(cfg, profiles, pr, cmd, done, w, sigs, cur, used, canSwitch)
+		next, lim, switching := waitChild(cfg, profiles, pr, cmd, done, w, sigs, cur, used, canSwitch, prober)
 		if !switching {
 			return exitCode(cmd), nil
 		}
@@ -132,7 +141,7 @@ func (noWatch) Poll() []provider.Limit { return nil }
 // the profile to continue on when it stopped the tool for a switch.
 func waitChild(cfg *config.Config, profiles []config.Profile, pr provider.Provider,
 	cmd *exec.Cmd, done chan error, w provider.Watcher, sigs chan os.Signal,
-	cur config.Profile, used map[string]bool, canSwitch bool,
+	cur config.Profile, used map[string]bool, canSwitch bool, prober provider.QuotaProber,
 ) (config.Profile, provider.Limit, bool) {
 	every := pollEvery
 	if cur.Kind() == config.Opencode {
@@ -166,7 +175,7 @@ func waitChild(cfg *config.Config, profiles []config.Profile, pr provider.Provid
 					note("%s: %s — aswap could not tell which session to continue, so it stays here", cur.Label(), describe(l))
 					continue
 				}
-				next, ok := nextProfile(cfg, profiles, pr, used)
+				next, ok := nextProfile(cfg, profiles, pr, used, prober)
 				if !ok {
 					note("%s: %s — no other account has usage left; staying here. %s",
 						cur.Label(), describe(l), soonest(cfg, profiles))
@@ -189,8 +198,10 @@ func record(p config.Profile, l provider.Limit) {
 	}
 }
 
-// startProfile is opts.Profile, or the first profile without a limit.
-func startProfile(cfg *config.Config, profiles []config.Profile, opts Options) (config.Profile, error) {
+// startProfile is opts.Profile, or the first profile with usage left.
+// A provider that can probe the API decides with live data; otherwise
+// the limits recorded from earlier runs decide.
+func startProfile(cfg *config.Config, profiles []config.Profile, opts Options, prober provider.QuotaProber) (config.Profile, error) {
 	if opts.Profile != "" {
 		kind := opts.Kind
 		if kind == "" {
@@ -208,16 +219,31 @@ func startProfile(cfg *config.Config, profiles []config.Profile, opts Options) (
 	}
 	now := time.Now()
 	for _, p := range profiles {
-		if _, limited := s.Limited(p.StateKey(), now); !limited {
-			return p, nil
+		if prober != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			lim, limited, err := prober.ProbeQuota(ctx, p)
+			cancel()
+			if err == nil {
+				if limited {
+					record(p, lim)
+					continue
+				}
+				return p, nil
+			}
 		}
+		if _, limited := s.Limited(p.StateKey(), now); limited {
+			continue
+		}
+		return p, nil
 	}
 	return config.Profile{}, fmt.Errorf("every account is at its usage limit. %s\nUse `--profile <name>` to start one anyway, or `aswap reset` if a limit is out of date", soonest(cfg, profiles))
 }
 
 // nextProfile is the first profile of the same tool not used in this
-// run, without a known limit, and signed in.
-func nextProfile(cfg *config.Config, profiles []config.Profile, pr provider.Provider, used map[string]bool) (config.Profile, bool) {
+// run, with usage left now, and signed in.
+func nextProfile(cfg *config.Config, profiles []config.Profile, pr provider.Provider,
+	used map[string]bool, prober provider.QuotaProber,
+) (config.Profile, bool) {
 	s, err := config.UpdateState(nil)
 	if err != nil {
 		return config.Profile{}, false
@@ -227,7 +253,19 @@ func nextProfile(cfg *config.Config, profiles []config.Profile, pr provider.Prov
 		if used[p.Name] {
 			continue
 		}
-		if _, limited := s.Limited(p.StateKey(), now); limited {
+		if prober != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			lim, limited, err := prober.ProbeQuota(ctx, p)
+			cancel()
+			if err == nil {
+				if limited {
+					record(p, lim)
+					continue
+				}
+			} else if _, limited := s.Limited(p.StateKey(), now); limited {
+				continue
+			}
+		} else if _, limited := s.Limited(p.StateKey(), now); limited {
 			continue
 		}
 		a, err := pr.AuthStatus(cfg, p)

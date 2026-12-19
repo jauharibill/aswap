@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"context"
 	"time"
 
 	"github.com/jauharibill/aswap/internal/config"
@@ -84,6 +85,17 @@ type Provider interface {
 	// NewProfileDir is where `aswap add <name>` puts a new account's
 	// config directory, or "" when the tool keeps accounts itself.
 	NewProfileDir(name string) string
+}
+
+// QuotaProber is implemented by providers that can ask the API how much
+// usage an account has left. aswap probes instead of trusting the
+// limits recorded earlier, which a tool may no longer write down:
+// Claude Code shows a "hit your limit" banner without recording one.
+type QuotaProber interface {
+	// ProbeQuota reports the limit in force on the account, when one
+	// is. An error means the probe could not run (no login, no
+	// network) and the recorded limits still stand.
+	ProbeQuota(ctx context.Context, p config.Profile) (Limit, bool, error)
 }
 
 // Registry holds the providers aswap knows.

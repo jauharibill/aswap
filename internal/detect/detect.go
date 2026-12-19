@@ -127,7 +127,8 @@ type Watcher struct {
 }
 
 // NewWatcher starts watching dir/<session>.jsonl. Neither needs to exist
-// yet. An empty session watches nothing.
+// yet. An empty session adopts the transcript this run writes or
+// resumes, once Claude Code writes one.
 func NewWatcher(dir, session string, since time.Time) *Watcher {
 	w := &Watcher{Dir: dir, Session: session, Since: since,
 		others: map[string]*tail.File{}, skipped: map[string]bool{}}
@@ -140,10 +141,66 @@ func NewWatcher(dir, session string, since time.Time) *Watcher {
 
 func (w *Watcher) path() string { return filepath.Join(w.Dir, w.Session+".jsonl") }
 
+// CurrentSession is the transcript id this watcher reports; "" while it
+// has found none. For a run without a known session this becomes the id
+// of the transcript the run writes or resumes, so a switch can continue it.
+func (w *Watcher) CurrentSession() string {
+	if w.file == nil {
+		return ""
+	}
+	return strings.TrimSuffix(filepath.Base(w.file.Path), ".jsonl")
+}
+
+// discover adopts the transcript most recently written in the project
+// folder since the run started. Only transcripts Claude Code writes
+// during this run qualify, so an older session of another account
+// cannot move this one.
+func (w *Watcher) discover() {
+	if w.Dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(w.Dir)
+	if err != nil {
+		return
+	}
+	var best string
+	var bestT time.Time
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		path := filepath.Join(w.Dir, name)
+		if w.skipped[path] {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().Before(w.Since) {
+			continue
+		}
+		if info.ModTime().After(bestT) {
+			best, bestT = path, info.ModTime()
+		}
+	}
+	if best == "" {
+		return
+	}
+	w.file = tail.FromStart(best)
+	w.account = readAccount(best)
+}
+
 func (w *Watcher) Poll() []Limit {
 	var out []Limit
 	if w.file == nil {
-		return nil
+		if w.Session != "" {
+			return nil
+		}
+		// A run without a known session (resume picker, /clear): adopt
+		// the transcript Claude Code writes or resumes during this run.
+		w.discover()
+		if w.file == nil {
+			return nil
+		}
 	}
 	if w.account == "" {
 		// The transcript may have appeared after the run started.

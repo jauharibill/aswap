@@ -54,8 +54,10 @@ func (Provider) Start(_ *config.Config, p config.Profile, args []string, cwd str
 		l.Switch = false
 	}
 	if id == "" {
-		l.Watch, l.Switch = false, false
-		l.Note = "cannot tell which session this run uses (resume picker, --fork-session, or a name instead of an id); usage limits are not watched in this run"
+		// The watcher finds the transcript this run writes or resumes
+		// once Claude Code starts it, and the usage probe does not need
+		// a transcript at all.
+		l.Note = "cannot tell which session this run uses yet (resume picker, --fork-session, or a name instead of an id); aswap watches the transcript Claude Code writes and probes the account's usage"
 	}
 	return l, nil
 }
@@ -65,7 +67,10 @@ func (Provider) Resume(args []string, sessionID, prompt string) []string {
 }
 
 func (Provider) Watch(_ *config.Config, p config.Profile, cwd, sessionID string, since time.Time) provider.Watcher {
-	return &watcher{w: detect.NewWatcher(slugDir(p, cwd), sessionID, since)}
+	return &watcher{
+		w:     detect.NewWatcher(slugDir(p, cwd), sessionID, since),
+		probe: newProbe(p.ConfigDir()),
+	}
 }
 
 func (Provider) AuthStatus(cfg *config.Config, p config.Profile) (provider.Auth, error) {
@@ -76,7 +81,10 @@ func (Provider) AuthStatus(cfg *config.Config, p config.Profile) (provider.Auth,
 	}, err
 }
 
-type watcher struct{ w *detect.Watcher }
+type watcher struct {
+	w     *detect.Watcher
+	probe *probe
+}
 
 func (w *watcher) Poll() []provider.Limit {
 	var out []provider.Limit
@@ -85,6 +93,11 @@ func (w *watcher) Poll() []provider.Limit {
 			SessionID: l.SessionID, At: l.At, ResetsAt: l.ResetsAt,
 			Type: l.Type, Text: l.Text,
 		})
+	}
+	// The usage probe catches the limits Claude Code only shows as a
+	// banner — it may not write a transcript record for them.
+	if lim := w.probe.poll(w.w.CurrentSession()); lim != (provider.Limit{}) {
+		out = append(out, lim)
 	}
 	return out
 }

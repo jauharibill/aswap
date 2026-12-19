@@ -103,11 +103,30 @@ func TestWatcherNewFileAndSince(t *testing.T) {
 	}
 }
 
-func TestWatcherNoSession(t *testing.T) {
+func TestWatcherNoSessionAdoptsTheTranscriptTheRunWrites(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "x.jsonl"), []byte(limitLine+"\n"), 0o600)
-	if got := NewWatcher(dir, "", time.Time{}).Poll(); len(got) != 0 {
-		t.Fatal(got)
+	// A transcript from before the run started does not qualify.
+	old := filepath.Join(dir, "old.jsonl")
+	if err := os.WriteFile(old, []byte(limitLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-time.Second)
+	w := NewWatcher(dir, "", since)
+	if got := w.Poll(); len(got) != 0 {
+		t.Fatalf("older transcript reported: %+v", got)
+	}
+	// The transcript the run itself writes is adopted, and the limit in
+	// it is reported under the session id the record carries.
+	if err := os.WriteFile(filepath.Join(dir, "x.jsonl"), []byte(freshLimit(time.Now())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := w.Poll()
+	if len(got) != 1 || got[0].SessionID == "" {
+		t.Fatalf("got %+v", got)
 	}
 	if got := NewWatcher(filepath.Join(dir, "not-yet"), "s", time.Now()).Poll(); len(got) != 0 {
 		t.Fatal(got)

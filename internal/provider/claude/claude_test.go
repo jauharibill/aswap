@@ -76,7 +76,7 @@ func TestStartFollowsAResumedSessionThatExists(t *testing.T) {
 	}
 }
 
-func TestStartDoesNotWatchASessionItCannotName(t *testing.T) {
+func TestStartStillWatchesASessionItCannotName(t *testing.T) {
 	p := profileDir(t)
 	cases := map[string][]string{
 		"resume picker":     {"--resume"},
@@ -88,11 +88,11 @@ func TestStartDoesNotWatchASessionItCannotName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if l.Watch || l.Switch {
-			t.Errorf("%s: launch = %+v, want no watch and no switch", name, l)
+		if !l.Watch || !l.Switch {
+			t.Errorf("%s: launch = %+v, want watch and switch kept: the transcript is found as Claude Code writes it, and the usage probe does not need it", name, l)
 		}
 		if l.Note == "" {
-			t.Errorf("%s: no note explains why the run is not watched", name)
+			t.Errorf("%s: no note explains how an unnamed session is followed", name)
 		}
 	}
 }
