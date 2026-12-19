@@ -59,6 +59,9 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              point claude, codex, opencode or pi at the proxy
   aswap unset <agent> [--all] remove aswap's provider from that agent, so it
                              goes back to its own default model
+  aswap provider connect [provider]
+                             pick a provider from the catalog OpenCode uses,
+                             paste the key, choose the default model
   aswap provider add <name> --url URL --key KEY [--models LIST]
                              keep an API key for aswap serve in aswap's config
   aswap provider models <name>  model names that provider serves

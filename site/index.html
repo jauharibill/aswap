@@ -33,7 +33,7 @@
  "applicationCategory": "DeveloperApplication",
  "applicationSubCategory": "Command-line tool",
  "operatingSystem": "macOS, Linux",
- "softwareVersion": "0.11.0",
+ "softwareVersion": "0.12.0",
  "keywords": "Claude Code, Codex CLI, OpenCode, usage limit, account switcher, multi-account, LLM proxy",
  "license": "https://opensource.org/licenses/MIT",
  "isAccessibleForFree": true,
@@ -81,7 +81,7 @@
       <p class="cta">
         <a class="btn primary" href="#install">Install</a>
         <a class="btn" href="https://github.com/jauharibill/aswap">GitHub</a>
-        <a class="btn ghost" href="https://github.com/jauharibill/aswap/releases/latest">v0.11.0 · MIT</a>
+        <a class="btn ghost" href="https://github.com/jauharibill/aswap/releases/latest">v0.12.0 · MIT</a>
       </p>
     </div>
     <figure class="stage">
@@ -161,8 +161,9 @@ only when the one above fails or is limited):
                                 aihubmix/gemini-3-pro</code></pre>
     </div>
     <h3>Add a provider</h3>
-    <pre><code>aswap provider add sumopod --url https://ai.sumopod.com --key sk-…
-aswap provider add sumopod --pick      # choose the default and routed models from the upstream
+    <pre><code>aswap provider connect sumopod         # pick a provider OpenCode knows,
+                                       # paste the key, choose the default model
+aswap provider add sumopod --url https://ai.sumopod.com --key sk-…   # by hand
 aswap provider list                    # TIER column shows where each one sits
 aswap serve --daemon                   # later: aswap serve --restart</code></pre>
     <p class="small">The key stays in <code>~/.aswap/config.json</code>, readable only by you. A provider

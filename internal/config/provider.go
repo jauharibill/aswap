@@ -57,6 +57,9 @@ func (p Provider) Endpoint(path string) string {
 	if base == "" {
 		return path
 	}
+	if p.ExactURL && strings.HasPrefix(path, "/v1/") {
+		return base + strings.TrimPrefix(path, "/v1")
+	}
 	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
 		return base + strings.TrimPrefix(path, "/v1")
 	}

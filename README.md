@@ -145,7 +145,21 @@ automatically after a switch.
 `aswap serve` listens on `127.0.0.1:8787` and forwards both OpenAI
 (`/v1/chat/completions`, `/v1/responses`) and Anthropic (`/v1/messages`)
 requests to the upstream that owns the model. Credentials come from the
-environment, from a Claude Code login, or from aswap's own config:
+environment, from a Claude Code login, or from aswap's own config.
+
+The quickest way to add one is the same list OpenCode offers in
+`opencode auth login` ([models.dev](https://models.dev), 300+ providers):
+pick a provider, paste the key, choose the default model. aswap fills in
+the URL and the API dialect, checks the key against the provider's model
+list, and offers to restart `aswap serve` and point an agent at it.
+
+```sh
+aswap provider connect            # search, pick, paste key, pick model
+aswap provider connect zai        # start at one provider
+aswap provider connect openrouter --key sk-… --model anthropic/claude-sonnet-5 --agent opencode
+```
+
+For a provider that is not in the catalog, give the URL yourself:
 
 ```sh
 aswap provider add aihubmix --url https://aihubmix.com/v1 --key sk-… \

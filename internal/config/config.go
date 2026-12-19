@@ -147,6 +147,10 @@ type Provider struct {
 	// Priority overrides Tier. 0 means the default: a subscription
 	// login first, then API keys.
 	Priority int `json:"priority,omitempty"`
+	// ExactURL says BaseURL already ends in the API's version path, as
+	// the models.dev catalog writes it (https://api.z.ai/api/paas/v4),
+	// so requests go to BaseURL + "/chat/completions" without "/v1".
+	ExactURL bool `json:"exact_url,omitempty"`
 }
 
 // Round-robin tiers. Every request starts on the lowest tier that has a

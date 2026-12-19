@@ -16,10 +16,15 @@ import (
 	"github.com/jauharibill/aswap/internal/proxy"
 )
 
-const providerUsage = `usage: aswap provider add <name> --url URL --key KEY [options]
+const providerUsage = `usage: aswap provider connect [provider]
+       aswap provider add <name> --url URL --key KEY [options]
        aswap provider models <name>
        aswap provider list
        aswap provider remove <name>
+
+The easy way is "aswap provider connect": choose one of the providers
+OpenCode knows (models.dev), paste the key, pick the default model.
+"aswap provider connect --help" lists its options.
 
 Providers are the upstreams aswap serve forwards requests to. Adding one
 stores it in "providers" in aswap's config.json (mode 0600), so the key
@@ -61,6 +66,8 @@ func cmdProvider(cfg *config.Config, args []string) (int, error) {
 	switch args[0] {
 	case "add", "set":
 		return providerUpsert(cfg, args[1:])
+	case "connect", "setup", "login":
+		return providerConnect(cfg, args[1:])
 	case "models", "model", "ls-models":
 		return providerModels(cfg, args[1:])
 	case "list", "ls":
@@ -198,7 +205,7 @@ func providerUpsert(cfg *config.Config, args []string) (int, error) {
 	_, isBuiltin := builtinProvider(name)
 	if !existed && !isBuiltin {
 		if p.BaseURL == "" {
-			return 2, fmt.Errorf("a new provider needs --url, e.g. aswap provider add %s --url https://host/v1 --key …", name)
+			return 2, fmt.Errorf("a new provider needs --url, e.g. aswap provider add %s --url https://host/v1 --key …\n(or let aswap fill it in: aswap provider connect %s)", name, name)
 		}
 		if p.APIKey == "" && len(p.APIKeyEnvs) == 0 {
 			return 2, fmt.Errorf("a new provider needs --key (or --key-env) so it can be called")
