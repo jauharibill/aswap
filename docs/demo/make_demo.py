@@ -118,7 +118,7 @@ text{{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",m
 <rect width="{W}" height="30" rx="10" fill="#27272a"/>
 <rect y="20" width="{W}" height="10" fill="#27272a"/>
 <circle cx="20" cy="15" r="6" fill="#f87171"/><circle cx="40" cy="15" r="6" fill="#facc15"/><circle cx="60" cy="15" r="6" fill="#4ade80"/>
-<text x="{W // 2}" y="20" text-anchor="middle" style="font-size:12px;fill:{COL['dim']}">aswap — demo</text>
+<text x="{W // 2}" y="20" text-anchor="middle" style="font-size:12px;fill:{COL['dim']}">aswap demo</text>
 {chr(10).join(body)}
 </svg>
 """
