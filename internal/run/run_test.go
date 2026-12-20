@@ -271,8 +271,11 @@ func TestClaudeUsesTheUsageAPIWhenNoTranscriptRecordIsWritten(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 
-	full := `{"five_hour":{"utilization_precise":100,"resets_at":"2026-12-19T13:30:00Z"},"seven_day":{"utilization_precise":9}}`
-	open := `{"five_hour":{"utilization_precise":40,"resets_at":"2026-12-19T13:30:00Z"},"seven_day":{"utilization_precise":9}}`
+	// The limit must still be in force when the run ends, so the reset
+	// time is relative to now, not a date that can age out.
+	resetAt := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	full := fmt.Sprintf(`{"five_hour":{"utilization_precise":100,"resets_at":%q},"seven_day":{"utilization_precise":9}}`, resetAt)
+	open := fmt.Sprintf(`{"five_hour":{"utilization_precise":40,"resets_at":%q},"seven_day":{"utilization_precise":9}}`, resetAt)
 	hits := map[string]int{}
 	var hitsMu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -530,6 +533,115 @@ wait $sleeper
 	first := lines[0]
 	if !strings.HasPrefix(first, "ARGS:auth switch") && !strings.Contains(first, "--standalone") {
 		t.Errorf("the first run should be standalone too: %s", first)
+	}
+}
+
+// When every account of the tool that was asked for is at its usage
+// limit, aswap starts an account of another tool that still has usage,
+// so `aswap run` keeps working across tools instead of failing.
+func TestRunFallsBackToAnotherToolWhenEveryAccountIsLimited(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "claude-a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASWAP_OPENCODE_DATA_DIR", filepath.Join(home, "opencode-data"))
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	claudeLog := filepath.Join(home, "claude.log")
+	writeScript(t, filepath.Join(home, "claude"), `
+echo "ARGS:$*" >> `+claudeLog+`
+exit 0
+`)
+	opencodeLog := filepath.Join(home, "opencode.log")
+	writeScript(t, filepath.Join(home, "opencode"), `
+echo "ARGS:$*" >> `+opencodeLog+`
+case "$1 $2" in
+  "auth switch") exit 0 ;;
+esac
+exit 0
+`)
+
+	// Both Claude accounts are recorded as limited; the OpenCode account
+	// is the one with usage left.
+	until := time.Now().Add(time.Hour)
+	if _, err := config.UpdateState(func(s *config.State) {
+		s.Limits["main"] = config.Limit{LimitedUntil: until, Type: "five_hour", SeenAt: time.Now()}
+		s.Limits["work"] = config.Limit{LimitedUntil: until, Type: "seven_day", SeenAt: time.Now()}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		AutoSwitch:  true,
+		ClaudeBin:   filepath.Join(home, "claude"),
+		OpencodeBin: filepath.Join(home, "opencode"),
+		Profiles: []config.Profile{
+			{Name: "main", Dir: filepath.Join(home, "claude-a")},
+			{Name: "work", Dir: filepath.Join(home, "claude-b")},
+			{Name: "free", Provider: config.Opencode, Integration: "OpenCode", Credential: "Default"},
+		},
+	}
+
+	code, err := run.Run(cfg, run.Options{}, nil)
+	if err != nil {
+		t.Fatalf("run.Run: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if _, err := os.Stat(claudeLog); err == nil {
+		t.Errorf("claude should not have been started: %q", runLog(t, claudeLog))
+	}
+	started := false
+	for _, l := range runLog(t, opencodeLog) {
+		if strings.Contains(l, "ARGS:--standalone") {
+			started = true
+		}
+	}
+	if !started {
+		t.Errorf("the limit should fall back to opencode, got %q", runLog(t, opencodeLog))
+	}
+}
+
+// The fallback is only for a tool that still has usage: when every tool
+// is at its limit, aswap still says so and starts nothing.
+func TestRunStillFailsWhenEveryToolIsLimited(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ASWAP_HOME", home)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	claudeLog := filepath.Join(home, "claude.log")
+	writeScript(t, filepath.Join(home, "claude"), "exit 0\n")
+	opencodeLog := filepath.Join(home, "opencode.log")
+	writeScript(t, filepath.Join(home, "opencode"), "exit 0\n")
+
+	until := time.Now().Add(time.Hour)
+	if _, err := config.UpdateState(func(s *config.State) {
+		s.Limits["main"] = config.Limit{LimitedUntil: until, Type: "five_hour", SeenAt: time.Now()}
+		s.Limits["opencode:free"] = config.Limit{LimitedUntil: until, Type: "quota", SeenAt: time.Now()}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		AutoSwitch:  true,
+		ClaudeBin:   filepath.Join(home, "claude"),
+		OpencodeBin: filepath.Join(home, "opencode"),
+		Profiles: []config.Profile{
+			{Name: "main", Dir: filepath.Join(home, "claude-a")},
+			{Name: "free", Provider: config.Opencode, Integration: "OpenCode", Credential: "Default"},
+		},
+	}
+
+	code, err := run.Run(cfg, run.Options{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "usage limit") {
+		t.Fatalf("want the every-account-limited error, got code %d err %v", code, err)
+	}
+	for _, log := range []string{claudeLog, opencodeLog} {
+		if _, statErr := os.Stat(log); statErr == nil {
+			t.Errorf("nothing should have started, but %s was run", filepath.Base(log))
+		}
 	}
 }
 

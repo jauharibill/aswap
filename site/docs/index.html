@@ -356,8 +356,10 @@ aswap telemetry off</code></pre>
         <dd>The account filled up before this run wrote anything to a transcript, which can happen right
           after the resume picker. Send a message, or start with <code>aswap run --resume &lt;id&gt;</code>.</dd>
         <dt>"every account is at its usage limit"</dt>
-        <dd>The message names the earliest reset. If a recorded limit is out of date, <code>aswap reset</code>
-          clears it, or <code>aswap run --profile &lt;name&gt;</code> starts on one account anyway.</dd>
+        <dd>Shown only when no tool has an account with usage left: while another tool does (for example an
+          OpenCode account), <code>aswap run</code> starts that one instead. The message names the earliest
+          reset. If a recorded limit is out of date, <code>aswap reset</code> clears it, or
+          <code>aswap run --profile &lt;name&gt;</code> starts on one account anyway.</dd>
         <dt>"skipping profile work: not signed in"</dt>
         <dd>Run <code>aswap login work</code>. A login whose token expired shows as "not valid" in
           <code>aswap status</code>.</dd>

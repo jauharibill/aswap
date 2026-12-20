@@ -55,6 +55,9 @@ again. aswap does that for you, as soon as the limit appears.
   a "hit your limit" banner and keeps the session open.
 - **Starts on an account that has usage**: `aswap run` skips accounts the API
   reports as full, instead of trusting limits recorded days ago.
+- **Falls back across tools**: when every account of one tool is at its limit,
+  `aswap run` starts an account of another tool that still has usage (in
+  provider order) instead of exiting. `aswap codex` falls back the same way.
 - **Resume picker included**: `claude --resume` with no id, `--fork-session`
   and `/clear` are followed too; aswap finds the transcript the run writes.
 - **Same session, same options**: continues with `claude --resume <session>`

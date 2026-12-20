@@ -61,6 +61,15 @@ func Run(cfg *config.Config, opts Options, args []string) (int, error) {
 	}
 
 	cur, err := startProfile(cfg, profiles, opts, prober)
+	if err != nil && opts.Profile == "" {
+		// Every account of the requested tool is at its limit. Start
+		// on another tool that still has usage instead of giving up.
+		if fb, ok := fallbackStart(cfg, kind, opts); ok {
+			note("%s: every account is at its usage limit; continuing on %s instead", kind, fb.cur.Label())
+			kind, pr, profiles, bin, prober, cur = fb.kind, fb.pr, fb.profiles, fb.bin, fb.prober, fb.cur
+			err = nil
+		}
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -196,6 +205,45 @@ func record(p config.Profile, l provider.Limit) {
 	if err != nil {
 		note("could not save limit state: %v", err)
 	}
+}
+
+// startPlan is the tool and account a run will start on.
+type startPlan struct {
+	kind     string
+	pr       provider.Provider
+	profiles []config.Profile
+	bin      string
+	prober   provider.QuotaProber
+	cur      config.Profile
+}
+
+// fallbackStart picks an account on another tool when every account of
+// the requested kind is at its usage limit. It tries the other tools in
+// provider order and returns the first one it can start.
+func fallbackStart(cfg *config.Config, kind string, opts Options) (startPlan, bool) {
+	for _, k := range provider.Kinds() {
+		if k == kind {
+			continue
+		}
+		pr, ok := provider.ByKind(k)
+		if !ok {
+			continue
+		}
+		profiles := cfg.ProfilesOf(k)
+		if len(profiles) == 0 {
+			continue
+		}
+		var prober provider.QuotaProber
+		if p, ok := pr.(provider.QuotaProber); ok {
+			prober = p
+		}
+		cur, err := startProfile(cfg, profiles, opts, prober)
+		if err != nil {
+			continue
+		}
+		return startPlan{k, pr, profiles, pr.Bin(cfg), prober, cur}, true
+	}
+	return startPlan{}, false
 }
 
 // startProfile is opts.Profile, or the first profile with usage left.
