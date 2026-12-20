@@ -252,6 +252,15 @@ aswap serve --restart             # stop, then start again on the same address
 aswap serve --restart --addr 127.0.0.1:9000
 ```
 
+To have the proxy up after every restart of the Mac, install it as a login
+item (a LaunchAgent that runs `aswap serve --daemon`):
+
+```sh
+aswap serve --autostart on        # also takes --addr, --verbose, --no-token
+aswap serve --status              # pid, url, health and whether autostart is on
+aswap serve --autostart off
+```
+
 ### Setup in the browser
 
 While `aswap serve` runs, its port also answers the setup page at

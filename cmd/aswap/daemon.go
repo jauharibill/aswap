@@ -189,8 +189,10 @@ func stopDaemon() error {
 	return fmt.Errorf("pid %d did not stop within 10s", d.PID)
 }
 
-// daemonStatus prints what is running, if anything.
+// daemonStatus prints what is running, if anything, and whether the
+// proxy starts at login.
 func daemonStatus() {
+	defer fmt.Println("  " + autostartLine())
 	d, ok := readDaemon()
 	if !ok {
 		fmt.Println("aswap serve: not running")

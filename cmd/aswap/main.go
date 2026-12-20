@@ -58,6 +58,9 @@ const usage = `aswap — run Claude Code, Codex CLI or OpenCode across your own 
                              local proxy for OpenAI- and Anthropic-style
                              API clients, routed to your providers; a
                              setup page is served on the same port
+  aswap serve --status       is the proxy up, its pid, url, health, autostart
+  aswap serve --autostart on|off
+                             start the proxy at every login (macOS)
   aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME]
                              point claude, codex, opencode or pi at the proxy
   aswap unset <agent> [--all] remove aswap's provider from that agent, so it
@@ -259,6 +262,7 @@ func cmdUpdate(cfg *config.Config, args []string) (int, error) {
 
 const serveUsage = `usage: aswap serve [--addr 127.0.0.1:8787] [--verbose] [--no-token]
        aswap serve --daemon | --stop | --status | --restart
+       aswap serve --autostart on|off|status [--addr host:port]
 
 Serves the OpenAI (/v1/chat/completions) and Anthropic (/v1/messages)
 APIs locally and forwards each request to the provider that owns the
@@ -269,6 +273,11 @@ Run it in the background with --daemon: it writes ~/.aswap/serve.pid,
 logs to ~/.aswap/serve.log and keeps running when the terminal closes.
 --status says whether it is up, --stop shuts it down, --restart does both
 so a changed config or a new provider is picked up.
+
+--autostart on (macOS) installs a LaunchAgent that runs "aswap serve
+--daemon" at every login, so the proxy is up after a restart; --addr,
+--verbose and --no-token given with it are passed on. --autostart off
+removes it, --autostart status (or --status) says whether it is set.
 
 A client token is generated at first run and kept in
 ~/.aswap/proxy_token. Override it with ASWAP_PROXY_TOKEN, or disable the
@@ -312,9 +321,18 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 	daemon := false
 	restart := false
 	addrGiven := false
+	autostart, autostartAction := false, ""
 	var childArgs []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
+		case a == "--autostart":
+			autostart = true
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				autostartAction = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--autostart="):
+			autostart, autostartAction = true, strings.TrimPrefix(a, "--autostart=")
 		case a == "--addr":
 			if i+1 >= len(args) {
 				return 2, errors.New("--addr needs host:port")
@@ -348,6 +366,9 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 		default:
 			return 2, fmt.Errorf("unknown option %q\n%s", a, serveUsage)
 		}
+	}
+	if autostart {
+		return cmdAutostart(autostartAction, childArgs)
 	}
 	label := "serve --daemon"
 	if restart {
