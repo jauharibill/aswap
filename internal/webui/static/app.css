@@ -44,16 +44,33 @@ a { color: var(--accent); }
 .grow { flex: 1; }
 .inline { display: inline; }
 
-main { max-width: 980px; margin: 0 auto; padding: 8px 24px 48px; }
-section { margin-top: 36px; }
-h2 {
-  font-size: 1.15rem;
-  font-weight: 600;
-  margin: 0 0 4px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+/* Sidebar menu on the left; each section is its own page, picked by
+   the URL hash (see route() in app.js). */
+.layout { display: flex; align-items: flex-start; max-width: 1180px; margin: 0 auto; }
+.side {
+  position: sticky;
+  top: 0;
+  flex: 0 0 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 24px 12px 24px 24px;
 }
-section:first-of-type h2 { border-top: 0; padding-top: 0; margin-top: 20px; }
+.side a {
+  color: var(--dim);
+  text-decoration: none;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border-left: 2px solid transparent;
+  font-size: 0.95rem;
+}
+.side a:hover { color: var(--fg); background: var(--panel); }
+.side a[aria-current="page"] { color: var(--fg); background: var(--panel); border-left-color: var(--accent); }
+.side a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+main { flex: 1; min-width: 0; max-width: 980px; padding: 8px 24px 48px; }
+section { margin-top: 20px; }
+h2 { font-size: 1.15rem; font-weight: 600; margin: 0 0 4px; }
 
 .hint { color: var(--dim); font-size: 0.9rem; margin: 4px 0 14px; }
 .dim { color: var(--dim); }
@@ -178,6 +195,17 @@ body.gate .hint { margin-top: 18px; }
    fit, so each row becomes a labelled block instead of scrolling sideways. */
 @media (max-width: 900px) {
   .bar { flex-wrap: wrap; gap: 8px 14px; padding: 10px 16px; }
+  .layout { flex-direction: column; align-items: stretch; }
+  .side {
+    position: static;
+    flex: none;
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .side a { white-space: nowrap; border-left: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; }
+  .side a[aria-current="page"] { border-bottom-color: var(--accent); }
   main { padding: 8px 16px 40px; }
   form .grid { grid-template-columns: minmax(0, 1fr); }
 

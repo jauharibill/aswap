@@ -1,4 +1,5 @@
-/* aswap serve setup UI. One page, no build step: reads /api/state and
+/* aswap serve setup UI. No build step; the sidebar switches
+   sections by URL hash: reads /api/state and
    writes through the /api endpoints. */
 "use strict";
 
@@ -63,7 +64,6 @@ function render() {
   $("ov-lines").innerHTML =
     "Listening on <b>" + esc(state.addr) + "</b>, up " + esc(state.uptime) +
     ". Point an agent at it with <code>aswap set claude</code>.";
-  $("sec-overview").hidden = false;
 
   var logins = state.logins || [];
   var tbl = "";
@@ -76,7 +76,6 @@ function render() {
   $("tbl-logins").innerHTML = logins.length
     ? "<thead><tr><th>Config dir</th><th>Status</th></tr></thead><tbody>" + tbl + "</tbody>"
     : '<tbody><tr><td class="hint">No Claude Code login on this machine yet. Run <code>aswap add</code> in a terminal, then <code>aswap login</code>.</td></tr></tbody>';
-  $("sec-logins").hidden = false;
 
   var providers = state.providers || [];
   var p = "";
@@ -103,12 +102,10 @@ function render() {
     $("tbl-providers").innerHTML =
       "<thead><tr><th>Name</th><th>Type</th><th>Base URL</th><th>Key</th><th>Models</th><th>Tier</th><th></th></tr></thead><tbody>" +
       p + "</tbody>";
-    $("sec-providers").hidden = false;
   } else {
     $("tbl-providers").innerHTML =
-      '<p class="hint">No providers yet. The <code>claude</code> provider works from the logins above; ' +
+      '<p class="hint">No providers yet. The <code>claude</code> provider works from the Claude logins page; ' +
       "add an API-key provider below.</p>";
-    $("sec-providers").hidden = false;
   }
 
   var aliases = state.aliases || {};
@@ -125,7 +122,6 @@ function render() {
     $("tbl-aliases").innerHTML =
       '<tbody><tr><td class="hint">No alias yet. <code>round-robin</code> is built in; add a name below to send it to fixed targets.</td></tr></tbody>';
   }
-  $("sec-aliases").hidden = false;
 
   var s = state.settings || {};
   var f = $("frm-settings");
@@ -133,8 +129,24 @@ function render() {
   f.quota_fallback.value = s.quota_fallback || "";
   f.resume_prompt.value = s.resume_prompt || "";
   f.telemetry.checked = s.telemetry !== false;
-  $("sec-settings").hidden = false;
+  route();
 }
+
+var pages = ["overview", "logins", "providers", "aliases", "settings"];
+
+// route shows the section named by the URL hash and marks its sidebar link.
+function route() {
+  if (!state) { return; }
+  var page = location.hash.replace(/^#/, "");
+  if (pages.indexOf(page) < 0) { page = pages[0]; }
+  pages.forEach(function (p) {
+    $("sec-" + p).hidden = p !== page;
+    var link = document.querySelector('.side a[data-page="' + p + '"]');
+    if (p === page) { link.setAttribute("aria-current", "page"); } else { link.removeAttribute("aria-current"); }
+  });
+}
+
+window.addEventListener("hashchange", route);
 
 function fillProvider(name) {
   var pr = (state.providers || []).filter(function (x) { return x.name === name; })[0];
