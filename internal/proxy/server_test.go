@@ -364,7 +364,85 @@ func TestAliasDoesNotRetryBadRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status %d: %s", resp.StatusCode, body)
 	}
+	if !strings.Contains(body, "bad input") {
+		t.Fatalf("400 body was lost: %s", body)
+	}
 	if callsB.Load() != 0 {
 		t.Fatal("a 400 must not fall through to another target")
+	}
+}
+
+// A provider whose pass allowance or balance is used up answers 402.
+// The alias must answer from the next provider and cool the limited key
+// so the following rotation does not ask it again.
+func TestAliasFallsThroughOnPaymentRequired(t *testing.T) {
+	var callsA, callsB atomic.Int32
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsA.Add(1)
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = io.WriteString(w, `{"error":{"message":"Your Pass allowance for this period is used up","type":"invalid_request_error"}}`)
+	}))
+	defer a.Close()
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsB.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-b","model":"b","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer b.Close()
+	t.Setenv("AK", "k1")
+	t.Setenv("BK", "k2")
+	s := NewServer([]config.Provider{
+		{Name: "a", Type: "openai", BaseURL: a.URL, APIKeyEnv: "AK", Models: []string{"a-*"}},
+		{Name: "b", Type: "openai", BaseURL: b.URL, APIKeyEnv: "BK", Models: []string{"b-*"}},
+	}, nil)
+	s.Resolver.SetAliases(map[string][]string{"round-robin": {"a/a-1", "b/b-1"}})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	for i := 0; i < 3; i++ {
+		resp, body := post(t, ts.URL+"/v1/chat/completions", `{"model":"round-robin","messages":[{"role":"user","content":"x"}]}`, nil)
+		if resp.StatusCode != 200 || !strings.Contains(body, `"content":"ok"`) {
+			t.Fatalf("request %d: status %d: %s", i+1, resp.StatusCode, body)
+		}
+	}
+	if callsA.Load() != 1 || callsB.Load() != 3 {
+		t.Fatalf("calls = %d/%d, want 1/3 (402 cooled after the first request)", callsA.Load(), callsB.Load())
+	}
+}
+
+// Some providers report an exhausted budget as a 400 with a quota
+// message instead of 402/429. It must still fall through and cool down.
+func TestAliasFallsThroughOnQuotaBadRequest(t *testing.T) {
+	var callsA, callsB atomic.Int32
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsA.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"ExceededBudget: User=u over budget. Spend=5.0, Budget=5.0","type":"invalid_request_error"}}`)
+	}))
+	defer a.Close()
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsB.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-b","model":"b","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer b.Close()
+	t.Setenv("AK", "k1")
+	t.Setenv("BK", "k2")
+	s := NewServer([]config.Provider{
+		{Name: "a", Type: "openai", BaseURL: a.URL, APIKeyEnv: "AK", Models: []string{"a-*"}},
+		{Name: "b", Type: "openai", BaseURL: b.URL, APIKeyEnv: "BK", Models: []string{"b-*"}},
+	}, nil)
+	s.Resolver.SetAliases(map[string][]string{"round-robin": {"a/a-1", "b/b-1"}})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	for i := 0; i < 3; i++ {
+		resp, body := post(t, ts.URL+"/v1/chat/completions", `{"model":"round-robin","messages":[{"role":"user","content":"x"}]}`, nil)
+		if resp.StatusCode != 200 || !strings.Contains(body, `"content":"ok"`) {
+			t.Fatalf("request %d: status %d: %s", i+1, resp.StatusCode, body)
+		}
+	}
+	if callsA.Load() != 1 || callsB.Load() != 3 {
+		t.Fatalf("calls = %d/%d, want 1/3 (quota 400 cooled after the first request)", callsA.Load(), callsB.Load())
 	}
 }

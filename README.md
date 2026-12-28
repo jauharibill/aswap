@@ -202,7 +202,10 @@ first; only when they fail or are rate limited does a request fall back to
 the API-key providers, which rotate among themselves. A login that answered
 `429` is skipped until the reset time it announced (`Retry-After`, or
 `anthropic-ratelimit-unified-reset`, capped at 6 hours), so the fallback
-costs no extra request. `aswap serve` prints the tiers it will use:
+costs no extra request. A provider whose balance, pass allowance or budget
+is used up (`402`, or a quota message on `400`/`422`) is skipped the same
+way, for an hour by default (capped at 6 hours) and even when it is the last
+target. `aswap serve` prints the tiers it will use:
 
 ```
 Aliases (rotate inside a tier; the next tier only when the one above fails or is limited):

@@ -195,7 +195,7 @@ func TestCoolSkipsAKeyUntilItsRetryAfter(t *testing.T) {
 	h.Set("Retry-After", "120")
 	s.cool("sk-a", h)
 
-	keys, until := s.notCooling([]string{"sk-a", "sk-b"})
+	keys, _, until := s.notCooling([]string{"sk-a", "sk-b"})
 	if len(keys) != 1 || keys[0] != "sk-b" {
 		t.Fatalf("keys = %v", keys)
 	}
@@ -205,7 +205,7 @@ func TestCoolSkipsAKeyUntilItsRetryAfter(t *testing.T) {
 
 	// Once the reset has passed the key is back.
 	now = now.Add(121 * time.Second)
-	keys, _ = s.notCooling([]string{"sk-a", "sk-b"})
+	keys, _, _ = s.notCooling([]string{"sk-a", "sk-b"})
 	if len(keys) != 2 {
 		t.Fatalf("keys = %v, want both back", keys)
 	}
@@ -214,7 +214,7 @@ func TestCoolSkipsAKeyUntilItsRetryAfter(t *testing.T) {
 	// a key for days.
 	h.Set("Retry-After", "999999")
 	s.cool("sk-c", h)
-	if _, until := s.notCooling([]string{"sk-c"}); until.After(now.Add(7 * time.Hour)) {
+	if _, _, until := s.notCooling([]string{"sk-c"}); until.After(now.Add(7 * time.Hour)) {
 		t.Fatalf("until = %v, want a capped cooldown", until)
 	}
 }
@@ -246,5 +246,48 @@ func TestAttemptPassesOverACoolingProviderWhenAnotherFollows(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Fatalf("upstream hits = %d, want 1 on the last target", got)
+	}
+}
+
+func TestQuotaCooldownIsHardAndLastsLonger(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	s := NewServer(nil, nil)
+	s.now = func() time.Time { return now }
+
+	s.coolKind("sk-quota", http.Header{}, quotaExhausted)
+	ready, soft, until := s.notCooling([]string{"sk-quota"})
+	if len(ready) != 0 || len(soft) != 0 {
+		t.Fatalf("ready = %v, soft = %v, want the quota key skipped", ready, soft)
+	}
+	if !until.Equal(now.Add(quotaCooldown)) {
+		t.Fatalf("until = %v, want %v", until, now.Add(quotaCooldown))
+	}
+
+	// A 402/quota key is not even tried as the last target: it would
+	// only fail again, so the proxy reports the wait instead.
+	p := config.Provider{Name: "q", BaseURL: "unused", APIKey: "sk-quota"}
+	s2 := NewServer([]config.Provider{p}, nil)
+	s2.now = func() time.Time { return now }
+	s2.coolKind("sk-quota", http.Header{}, quotaExhausted)
+	orig := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	var hits int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusPaymentRequired)
+	}))
+	defer upstream.Close()
+	if _, err := s2.attempt(t.Context(), p, upstream.URL, []byte(`{}`), false, orig, false); err == nil ||
+		!strings.Contains(err.Error(), "quota exhausted until") {
+		t.Fatalf("err = %v, want quota exhausted", err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Fatalf("upstream hits = %d, want 0 for a quota-exhausted key", got)
+	}
+
+	// After the quota cooldown passes it is tried again.
+	now = now.Add(quotaCooldown + time.Second)
+	ready, _, _ = s.notCooling([]string{"sk-quota"})
+	if len(ready) != 1 {
+		t.Fatalf("ready after cooldown = %v", ready)
 	}
 }

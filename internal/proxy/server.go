@@ -38,14 +38,42 @@ type Server struct {
 	counters      map[string]*atomic.Uint64
 	aliasCounters sync.Map // alias name -> *atomic.Uint64
 
-	// cooling holds keys that answered 429, until their limit resets,
-	// so a limited account is not asked again on every request before
-	// the fallback tier is reached.
+	// cooling holds keys that hit a rate or quota limit, until their
+	// limit resets, so a limited account is not asked again on every
+	// request before the fallback tier is reached. A quota/billing
+	// exhaustion (402) is remembered as hard: the key is not used even
+	// as a last resort until its cooldown passes.
 	coolMu  sync.Mutex
-	cooling map[string]time.Time
+	cooling map[string]cooldown
 	now     func() time.Time
 	claude  *claudeoauth.Store
 }
+
+// cooldown is how long a key stays out of rotation and whether its
+// limit is a hard quota/billing exhaustion.
+type cooldown struct {
+	until time.Time
+	hard  bool
+}
+
+// limitKind classifies an upstream limit response.
+type limitKind int
+
+const (
+	noLimit limitKind = iota
+	// rateLimit is a brief 429: skip it while another key or target can
+	// answer, but still allow it as the last resort.
+	rateLimit
+	// quotaExhausted is a 402 or a quota/budget message: the key is
+	// done for a while, even as the last target.
+	quotaExhausted
+)
+
+const (
+	rateLimitCooldown = time.Minute
+	quotaCooldown     = time.Hour
+	maxCooldown       = 6 * time.Hour
+)
 
 // NewServer builds a server for the given provider configuration.
 func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
@@ -64,7 +92,7 @@ func NewServer(custom []config.Provider, logf func(string, ...any)) *Server {
 		},
 		Logf:     logf,
 		counters: map[string]*atomic.Uint64{},
-		cooling:  map[string]time.Time{},
+		cooling:  map[string]cooldown{},
 		now:      time.Now,
 		claude:   claudeoauth.NewStore(),
 	}
@@ -273,7 +301,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, clientDialect, p
 			lastErr = err
 			continue
 		}
-		if resp.StatusCode < 400 || !retryableStatus(resp.StatusCode) || ti == len(targets)-1 {
+		if resp.StatusCode < 400 {
+			p = t.Provider
+			break
+		}
+		retryable, _ := classifyError(resp)
+		if !retryable || ti == len(targets)-1 {
 			p = t.Provider
 			break
 		}
@@ -447,9 +480,11 @@ func (s *Server) aliasCounter(name string) *atomic.Uint64 {
 }
 
 // attempt sends the request to one provider, trying each of its keys in
-// rotation. Keys still cooling down from a 429 are skipped; when every
-// key is cooling and another target follows, the provider is passed over
-// without a request so the next tier answers at once.
+// rotation. Keys still cooling down from a rate or quota limit are
+// skipped; when every key is cooling and another target follows, the
+// provider is passed over without a request so the next tier answers at
+// once. A quota-exhausted key is skipped even on the last target; a
+// briefly rate-limited key may still be tried as the last resort.
 func (s *Server) attempt(ctx context.Context, p config.Provider, url string, body []byte, stream bool, orig *http.Request, more bool) (*http.Response, error) {
 	all, oauth, err := s.credentials(p)
 	if err != nil {
@@ -463,12 +498,16 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 	for i := range all {
 		rotated = append(rotated, all[(startAt+i)%len(all)])
 	}
-	keys, until := s.notCooling(rotated)
+	keys, soft, until := s.notCooling(rotated)
 	if len(keys) == 0 {
-		if more {
-			return nil, fmt.Errorf("%s: rate limited until %s", p.Name, until.Local().Format("15:04"))
+		if more || len(soft) == 0 {
+			reason := "rate limited"
+			if len(soft) == 0 {
+				reason = "quota exhausted"
+			}
+			return nil, fmt.Errorf("%s: %s until %s", p.Name, reason, until.Local().Format("15:04"))
 		}
-		keys = rotated
+		keys = soft
 	}
 	var lastErr error
 	for i := 0; i < len(keys); i++ {
@@ -490,10 +529,11 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 			}
 			continue
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			s.cool(key, resp.Header)
+		retryable, limit := classifyError(resp)
+		if limit != noLimit {
+			s.coolKind(key, resp.Header, limit)
 		}
-		if !retryableStatus(resp.StatusCode) || i == len(keys)-1 {
+		if !retryable || i == len(keys)-1 {
 			return resp, nil
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -505,13 +545,25 @@ func (s *Server) attempt(ctx context.Context, p config.Provider, url string, bod
 	return nil, lastErr
 }
 
-// cool remembers that key is rate limited until the reset the upstream
-// announced: Retry-After (seconds or a date), or Anthropic's
-// anthropic-ratelimit-unified-reset (unix seconds). Without either, one
-// minute.
+// cool marks key as briefly rate limited (one minute without an
+// announced reset). It is kept for tests and callers that only have a
+// 429.
 func (s *Server) cool(key string, h http.Header) {
+	s.coolKind(key, h, rateLimit)
+}
+
+// coolKind remembers that key hit limit until the reset the upstream
+// announced: Retry-After (seconds or a date), or Anthropic's
+// anthropic-ratelimit-unified-reset (unix seconds). Without either a
+// rate limit lasts one minute and a quota/billing exhaustion lasts an
+// hour, so a used-up provider is not asked again right away.
+func (s *Server) coolKind(key string, h http.Header, kind limitKind) {
 	now := s.now()
-	until := now.Add(time.Minute)
+	until := now.Add(rateLimitCooldown)
+	hard := kind == quotaExhausted
+	if hard {
+		until = now.Add(quotaCooldown)
+	}
 	if v := h.Get("anthropic-ratelimit-unified-reset"); v != "" {
 		if sec, err := strconv.ParseInt(v, 10, 64); err == nil && sec > now.Unix() {
 			until = time.Unix(sec, 0)
@@ -524,34 +576,36 @@ func (s *Server) cool(key string, h http.Header) {
 		}
 	}
 	// A wrong reset must not shelve a key for days.
-	if max := now.Add(6 * time.Hour); until.After(max) {
+	if max := now.Add(maxCooldown); until.After(max) {
 		until = max
 	}
 	s.coolMu.Lock()
-	s.cooling[key] = until
+	s.cooling[key] = cooldown{until: until, hard: hard}
 	s.coolMu.Unlock()
 }
 
-// notCooling returns the keys that are not rate limited, in order, and
-// the earliest reset among the ones that are.
-func (s *Server) notCooling(keys []string) ([]string, time.Time) {
+// notCooling returns the keys that are not cooling down, in order, the
+// rate-limited keys that may still be tried as a last resort, and the
+// earliest reset among the cooling keys.
+func (s *Server) notCooling(keys []string) (ready, soft []string, until time.Time) {
 	now := s.now()
 	s.coolMu.Lock()
 	defer s.coolMu.Unlock()
-	var out []string
-	var first time.Time
 	for _, k := range keys {
-		until, ok := s.cooling[k]
-		if ok && now.Before(until) {
-			if first.IsZero() || until.Before(first) {
-				first = until
+		c, ok := s.cooling[k]
+		if ok && now.Before(c.until) {
+			if until.IsZero() || c.until.Before(until) {
+				until = c.until
+			}
+			if !c.hard {
+				soft = append(soft, k)
 			}
 			continue
 		}
 		delete(s.cooling, k)
-		out = append(out, k)
+		ready = append(ready, k)
 	}
-	return out, first
+	return ready, soft, until
 }
 
 // keyName numbers keys in logs without revealing them.
@@ -678,10 +732,63 @@ func (s *Server) do(ctx context.Context, p config.Provider, key, url string, bod
 
 func retryableStatus(code int) bool {
 	switch code {
-	case 401, 403, 408, 409, 425, 429, 500, 502, 503, 504, 529:
+	case 401, 402, 403, 408, 409, 425, 429, 500, 502, 503, 504, 529:
 		return true
 	}
 	return false
+}
+
+// classifyError reports whether an upstream error should be retried
+// elsewhere (another key or provider), and what kind of limit the key
+// hit, if any. A 402 means the provider's balance, pass allowance or
+// budget is used up; some providers report the same on a 400/422 with a
+// quota, budget or credit message, so read that message without
+// consuming the body.
+func classifyError(resp *http.Response) (retryable bool, limit limitKind) {
+	code := resp.StatusCode
+	switch code {
+	case http.StatusPaymentRequired:
+		return true, quotaExhausted
+	case http.StatusTooManyRequests:
+		return true, rateLimit
+	}
+	if retryableStatus(code) {
+		return true, noLimit
+	}
+	if code == http.StatusBadRequest || code == http.StatusUnprocessableEntity {
+		if quotaMessage(peekUpstreamMessage(resp)) {
+			return true, quotaExhausted
+		}
+	}
+	return false, noLimit
+}
+
+// quotaMessage recognizes a quota, budget or credit exhaustion message
+// that an upstream sent with a 400 or 422 status instead of 402 or 429.
+func quotaMessage(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, kw := range []string{
+		"quota", "rate limit", "rate_limit", "too many requests",
+		"budget", "allowance", "usage limit", "credit balance",
+		"credits", "insufficient", "used up", "payment required",
+	} {
+		if strings.Contains(m, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// peekUpstreamMessage reads the error message of a response and puts
+// the body back, so a non-retryable error is still forwarded intact.
+func peekUpstreamMessage(resp *http.Response) string {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return ""
+	}
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	return messageFromBytes(data)
 }
 
 // copyFlush streams a response as-is, flushing after every read so SSE
@@ -725,6 +832,11 @@ func rewriteModel(body []byte, model string) []byte {
 // upstreamMessage extracts a readable message from an error body.
 func upstreamMessage(r io.Reader) string {
 	b, _ := io.ReadAll(io.LimitReader(r, 64<<10))
+	return messageFromBytes(b)
+}
+
+// messageFromBytes extracts a readable message from an error body.
+func messageFromBytes(b []byte) string {
 	var openai OpenAIError
 	if json.Unmarshal(b, &openai) == nil && openai.Error.Message != "" {
 		return openai.Error.Message
