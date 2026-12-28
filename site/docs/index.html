@@ -289,6 +289,7 @@ aswap set opencode     # ~/.config/opencode/opencode.json
 aswap set codex        # ~/.codex/config.toml
 aswap set claude       # ~/.claude/settings.json
 aswap set hermes       # ~/.hermes/config.yaml
+aswap set hx           # ~/.hx/config.toml
 aswap set claude --model sumopod/glm-5.3   # one model instead of round-robin
 aswap set opencode --no-default            # register the proxy, keep the current model
 aswap unset --all</code></pre>
@@ -395,7 +396,7 @@ aswap telemetry off</code></pre>
           <tr><td><code>aswap serve [--daemon|--restart|--stop|--status]</code></td><td>The local proxy, and its setup page on the same port.</td></tr>
           <tr><td><code>aswap serve --autostart on|off|status</code></td><td>Start the proxy at every login (macOS LaunchAgent).</td></tr>
           <tr><td><code>aswap provider connect|add|models|list|remove</code></td><td>Upstreams for the proxy.</td></tr>
-          <tr><td><code>aswap set &lt;agent&gt;</code> / <code>aswap unset &lt;agent&gt;</code></td><td>Point claude, codex, opencode, pi or hermes at the proxy, or back.</td></tr>
+          <tr><td><code>aswap set &lt;agent&gt;</code> / <code>aswap unset &lt;agent&gt;</code></td><td>Point claude, codex, opencode, pi, hermes or hx at the proxy, or back.</td></tr>
           <tr><td><code>aswap update [--check]</code></td><td>Install the newest release.</td></tr>
           <tr><td><code>aswap version</code></td><td>Print the version and check for a newer one.</td></tr>
           <tr><td><code>aswap telemetry on|off|status</code></td><td>Anonymous install count.</td></tr>

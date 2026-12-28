@@ -234,6 +234,7 @@ aswap set opencode     # ~/.config/opencode/opencode.json, provider aswap
 aswap set codex        # ~/.codex/config.toml, model_providers.aswap
 aswap set claude       # ~/.claude/settings.json, ANTHROPIC_BASE_URL and token
 aswap set hermes       # ~/.hermes/config.yaml, custom_providers.aswap and model
+aswap set hx           # ~/.hx/config.toml, custom_providers entry and [model]
 aswap set claude --model sumopod/glm-5.3   # or ask for one model directly
 ```
 
@@ -242,6 +243,16 @@ aswap set claude --model sumopod/glm-5.3   # or ask for one model directly
 of `~/.hermes/config.yaml` (other providers, comments, key order) is left
 alone. The previous `model` values are saved in `~/.aswap/hermes-model.json`,
 and `aswap unset hermes` puts them back.
+
+`aswap set hx` does the same for [Helix](https://github.com/jauharibill/hx), the
+Rust coding agent (`helix` works as an alias too): it writes a
+`[[custom_providers]]` entry named `aswap` (dialect `openai_compat`, the proxy
+URL and token) and sets `[model]` to `provider = "aswap"` with that model. The
+`base_url`, `api_key` and `api_key_env` keys of `[model]` are cleared, since
+they would otherwise outrank the entry, and their previous values are saved in
+`~/.aswap/hx-model.json` for `aswap unset hx` to put back. Other
+`[[custom_providers]]` entries and every comment in `~/.hx/config.toml` stay
+as they were.
 
 pi with `aswap/round-robin`: the answer comes from the Claude Code login, and
 the status bar shows the provider and model it used.

@@ -50,6 +50,7 @@ func Agents() []Agent {
 		{"opencode", "OpenCode", filepath.Join(config.OpencodeConfigDir(), "opencode.json")},
 		{"pi", "pi", filepath.Join(config.PiConfigDir(), "models.json")},
 		{"hermes", "Hermes Agent", filepath.Join(config.HermesConfigDir(), "config.yaml")},
+		{"hx", "Helix", filepath.Join(config.HxConfigDir(), "config.toml")},
 	}
 }
 
@@ -80,6 +81,8 @@ func Set(name string, o Options) (Result, error) {
 		return setPi(o)
 	case "hermes":
 		return setHermes(o)
+	case "hx", "helix":
+		return setHx(o)
 	}
 	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
 }
@@ -99,6 +102,8 @@ func Unset(name string, o UnsetOptions) (Result, error) {
 		return unsetPi()
 	case "hermes":
 		return unsetHermes(o)
+	case "hx", "helix":
+		return unsetHx(o)
 	}
 	return Result{}, fmt.Errorf("unknown agent %q; try one of %s", name, names())
 }

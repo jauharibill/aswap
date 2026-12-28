@@ -388,10 +388,57 @@ func TestSetWithoutAnAgentPrintsTheList(t *testing.T) {
 			t.Fatalf("rc=%d err=%v", rc, err)
 		}
 	})
-	for _, want := range []string{"usage: aswap set", "Current files:", "claude", "codex", "opencode"} {
+	for _, want := range []string{"usage: aswap set", "Current files:", "claude", "codex", "opencode", "pi", "hermes", "hx"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestSetAndUnsetHelixThroughTheAlias(t *testing.T) {
+	home := testHome(t)
+	hxDir := t.TempDir()
+	t.Setenv("ASWAP_HX_DIR", hxDir)
+	t.Setenv("HX_HOME", "")
+	t.Setenv("ASWAP_PROXY_TOKEN", "cli-token")
+	cfg := defaultConfig()
+	path := filepath.Join(hxDir, "config.toml")
+	out := captureStdout(t, func() {
+		if rc, err := cmdSet(cfg, []string{"helix", "--model", "fast"}); rc != 0 || err != nil {
+			t.Fatalf("set helix: rc=%d err=%v", rc, err)
+		}
+	})
+	if !strings.Contains(out, path) {
+		t.Fatalf("set output: %s", out)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{
+		"[[custom_providers]]\nname = \"aswap\"",
+		`api_key = "cli-token"`,
+		"models = [\"fast\"]",
+		"[model]\nprovider = \"aswap\"\nmodel = \"fast\"",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("config missing %q:\n%s", want, got)
+		}
+	}
+	out = captureStdout(t, func() {
+		if rc, err := cmdUnset(cfg, []string{"helix"}); rc != 0 || err != nil {
+			t.Fatalf("unset helix: rc=%d err=%v", rc, err)
+		}
+	})
+	if !strings.Contains(out, "aswap unset hx") {
+		t.Fatalf("unset output: %s", out)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config still exists after unset: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "hx-model.json")); !os.IsNotExist(err) {
+		t.Fatalf("backup still exists (%s): %v", b, err)
 	}
 }
 

@@ -523,3 +523,15 @@ func PiConfigDir() string {
 	}
 	return filepath.Join(userHome(), ".pi", "agent")
 }
+
+// HxConfigDir is where Helix keeps config.toml ($HX_HOME, by default
+// ~/.hx).
+func HxConfigDir() string {
+	if d := os.Getenv("ASWAP_HX_DIR"); d != "" {
+		return d
+	}
+	if d := os.Getenv("HX_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(userHome(), ".hx")
+}

@@ -1030,7 +1030,7 @@ Removes what "aswap set" wrote: the provider entry, the proxy env and the
 default model, so the agent goes back to its own login and model. Other
 settings in the same file are left alone.
 
-  aswap unset claude | codex | opencode | pi | hermes
+  aswap unset claude | codex | opencode | pi | hermes | hx
   aswap unset --all`
 
 const setUsage = `usage: aswap set <agent> [--addr URL] [--token TOKEN] [--model NAME] [--no-default]
@@ -1046,6 +1046,8 @@ ASWAP_PROXY_TOKEN or ~/.aswap/proxy_token (created when missing).
   pi         ~/.pi/agent/models.json        provider aswap, default model
   hermes     ~/.hermes/config.yaml          custom_providers entry and
                                              model provider/base_url
+  hx, helix  ~/.hx/config.toml              [[custom_providers]] entry and
+                                             [model] provider/model
 
 Options:
   --addr URL      proxy address (default: the config's proxy_addr)

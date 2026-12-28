@@ -35,7 +35,7 @@ Options (each one skips its prompt):
   --name NAME        store it under another name (two accounts, say)
   --var NAME=VALUE   fill a URL part such as CLOUDFLARE_ACCOUNT_ID
   --agent A          also make it the default model of claude, codex,
-                     opencode, pi or hermes (aswap set A)
+                     opencode, pi, hermes or hx (aswap set A)
   --no-verify        do not call the provider to check the key
   --refresh          fetch the catalog again instead of the day-old cache`
 
@@ -221,7 +221,7 @@ func connect(cfg *config.Config, o connectOpts, in *bufio.Reader, out io.Writer)
 	fmt.Fprintf(out, "\nAsk for it as %s/%s, or as round-robin to rotate it with your other providers.\n", name, def)
 
 	if o.agent == "" && isTerminal(os.Stdin) {
-		ans, err := readAnswer(in, out, "\nUse it as the default model of an agent? (opencode, pi, claude, codex, hermes; Enter to skip): ")
+		ans, err := readAnswer(in, out, "\nUse it as the default model of an agent? (opencode, pi, claude, codex, hermes, hx; Enter to skip): ")
 		if err != nil {
 			return 1, err
 		}
