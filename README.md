@@ -74,10 +74,11 @@ again. aswap does that for you, as soon as the limit appears.
 - **Local API proxy with your subscription first**: `aswap serve` speaks both
   the OpenAI and the Anthropic wire format. Model `round-robin` rotates across
   your Claude Code logins and only falls back to API-key providers when they
-  fail or are rate limited. `aswap set` points pi, opencode, Codex, Claude Code
-  and Hermes Agent at it without any environment variables. The same port
+  fail or are rate limited. `aswap set` points pi, opencode, Codex, Claude Code,
+  Hermes Agent and Helix at it without any environment variables. The same port
   serves a setup page, opened with the generated client token, for adding
-  providers and changing settings without the terminal.
+  providers and changing settings without the terminal. `aswap serve
+  --show-key` prints that token, creating it on first use.
 - macOS and Linux, a single Go binary, installable with Homebrew.
   (OpenCode support also needs the `sqlite3` command, to read its session
   database.)

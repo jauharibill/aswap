@@ -222,7 +222,9 @@ aswap serve --verbose       # log each request</code></pre>
       <pre><code>aswap serve --autostart on
 aswap serve --autostart off</code></pre>
       <p>Clients authenticate with the token in <code>~/.aswap/proxy_token</code>, created on first run
-        (override with <code>ASWAP_PROXY_TOKEN</code>). Keys sent by a client are never forwarded upstream.</p>
+        (override with <code>ASWAP_PROXY_TOKEN</code>). <code>aswap serve --show-key</code> prints it,
+        creating it if needed, so scripts can use <code>$(aswap serve --show-key)</code>. Keys sent by a
+        client are never forwarded upstream.</p>
       <h3>Setup in the browser</h3>
       <p>While the proxy runs, its port also serves a setup page. Its password is the same generated client
         token, so there is one secret to know, not two.</p>

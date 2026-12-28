@@ -261,7 +261,7 @@ func cmdUpdate(cfg *config.Config, args []string) (int, error) {
 }
 
 const serveUsage = `usage: aswap serve [--addr 127.0.0.1:8787] [--verbose] [--no-token]
-       aswap serve --daemon | --stop | --status | --restart
+       aswap serve --daemon | --stop | --status | --restart | --show-key
        aswap serve --autostart on|off|status [--addr host:port]
 
 Serves the OpenAI (/v1/chat/completions) and Anthropic (/v1/messages)
@@ -280,9 +280,11 @@ so a changed config or a new provider is picked up.
 removes it, --autostart status (or --status) says whether it is set.
 
 A client token is generated at first run and kept in
-~/.aswap/proxy_token. Override it with ASWAP_PROXY_TOKEN, or disable the
-check with --no-token (only sensible on a machine only you use). The
-same token is the password of the setup web UI served on the same port:
+~/.aswap/proxy_token. --show-key prints it on stdout (creating it if
+needed) and exits, so scripts can use $(aswap serve --show-key). Override
+it with ASWAP_PROXY_TOKEN, or disable the check with --no-token (only
+sensible on a machine only you use). The same token is the password of
+the setup web UI served on the same port:
 open http://127.0.0.1:8787/ in a browser while serve is running to list
 and edit providers, aliases and settings.
 
@@ -310,6 +312,22 @@ round trip. Move a provider with --priority on "aswap provider add"
   OpenAI SDK:    OPENAI_BASE_URL=http://127.0.0.1:8787/v1
                  OPENAI_API_KEY=<token>
   Codex CLI:     [model_providers.aswap] base_url=…/v1, env_key=ASWAP_PROXY_TOKEN`
+
+// showServeKey prints the client token the proxy accepts, creating it on
+// first use like serve does. Only the token goes to stdout so scripts can
+// capture it with $(aswap serve --show-key).
+func showServeKey() (int, error) {
+	if token := os.Getenv("ASWAP_PROXY_TOKEN"); token != "" {
+		fmt.Println(token)
+		return 0, nil
+	}
+	token, err := proxy.LoadOrCreateToken(config.Home())
+	if err != nil {
+		return 1, err
+	}
+	fmt.Println(token)
+	return 0, nil
+}
 
 func cmdServe(cfg *config.Config, args []string) (int, error) {
 	addr := cfg.ProxyAddr
@@ -360,6 +378,8 @@ func cmdServe(cfg *config.Config, args []string) (int, error) {
 		case a == "--status":
 			daemonStatus()
 			return 0, nil
+		case a == "--show-key":
+			return showServeKey()
 		case a == "--help", a == "-h":
 			fmt.Println(serveUsage)
 			return 0, nil

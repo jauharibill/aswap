@@ -518,6 +518,42 @@ func TestServeRejectsBadFlagsAndReportsWhatIsRunning(t *testing.T) {
 	}
 }
 
+func TestServeShowKeyCreatesAndPrintsTheClientToken(t *testing.T) {
+	home := testHome(t)
+	t.Setenv("ASWAP_PROXY_TOKEN", "")
+	cfg := defaultConfig()
+	show := func() string {
+		t.Helper()
+		var out string
+		out = captureStdout(t, func() {
+			if rc, err := cmdServe(cfg, []string{"--show-key"}); rc != 0 || err != nil {
+				t.Fatalf("show-key: rc=%d err=%v", rc, err)
+			}
+		})
+		return strings.TrimSpace(out)
+	}
+	token := show()
+	if token == "" || strings.Contains(token, "\n") {
+		t.Fatalf("token = %q, want a single line", token)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "proxy_token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(b)); got != token {
+		t.Fatalf("stored token = %q, printed %q", got, token)
+	}
+	if again := show(); again != token {
+		t.Fatalf("second show-key = %q, want %q", again, token)
+	}
+
+	// The env override is the key the server actually accepts.
+	t.Setenv("ASWAP_PROXY_TOKEN", "env-client-key")
+	if got := show(); got != "env-client-key" {
+		t.Fatalf("show-key with env = %q", got)
+	}
+}
+
 func TestDaemonStatusRemovesAStalePIDFile(t *testing.T) {
 	testHome(t)
 	if err := writeDaemon(daemonInfo{PID: 1 << 22, Addr: "127.0.0.1:1", Started: time.Now().Format(time.RFC3339)}); err != nil {
