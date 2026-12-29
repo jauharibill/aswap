@@ -86,6 +86,28 @@ type OpenAIUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// PromptTokensDetails carries the prompt-cache hit count. Clients
+	// read prompt_tokens_details.cached_tokens to see how much of
+	// prompt_tokens was served from the cache.
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+// openAIUsageFromAnthropic folds Anthropic's split input counts into one
+// prompt_tokens figure and reports the cache reads as cached_tokens.
+func openAIUsageFromAnthropic(u AnthropicUsage) OpenAIUsage {
+	out := OpenAIUsage{
+		PromptTokens:     u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		CompletionTokens: u.OutputTokens,
+	}
+	out.TotalTokens = out.PromptTokens + out.CompletionTokens
+	if u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0 {
+		out.PromptTokensDetails = &PromptTokensDetails{CachedTokens: u.CacheReadInputTokens}
+	}
+	return out
 }
 
 // OpenAIError is the error envelope shared by OpenAI-compatible APIs.

@@ -382,10 +382,49 @@ func OpenAIToAnthropic(req *OpenAIRequest, model string) (*AnthropicRequest, err
 		}
 	}
 	if len(system) > 0 {
-		out.System = rawJSON(strings.Join(system, "\n\n"))
+		out.System = rawJSON([]AnthropicBlock{{
+			Type:         "text",
+			Text:         strings.Join(system, "\n\n"),
+			CacheControl: ephemeral(),
+		}})
 	}
 	out.Messages = msgs
+	addCacheBreakpoints(out)
 	return out, nil
+}
+
+// addCacheBreakpoints marks the prompt for Anthropic's prompt cache.
+// OpenAI-dialect clients have no way to say where the cache should end,
+// and without a cache_control marker Anthropic caches nothing, so every
+// round of an agent loop pays for the whole prompt again. The system
+// block (marked above), the last tool, the last message and the user
+// message before it get a breakpoint: four, the API maximum. The last
+// message moves the cache forward each round; the earlier user message
+// keeps a hit when the last one changes.
+func addCacheBreakpoints(req *AnthropicRequest) {
+	if n := len(req.Tools); n > 0 {
+		req.Tools[n-1].CacheControl = ephemeral()
+	}
+	marked := 0
+	for i := len(req.Messages) - 1; i >= 0 && marked < 2; i-- {
+		if marked == 1 && req.Messages[i].Role != "user" {
+			continue
+		}
+		blocks, err := decodeAnthropicContent(req.Messages[i].Content)
+		if err != nil {
+			continue
+		}
+		j := len(blocks) - 1
+		for j >= 0 && blocks[j].Type == "text" && blocks[j].Text == "" {
+			j--
+		}
+		if j < 0 {
+			continue
+		}
+		blocks[j].CacheControl = ephemeral()
+		req.Messages[i].Content = rawJSON(blocks)
+		marked++
+	}
 }
 
 func openAIImageSource(part map[string]any) *AnthropicImageSource {
@@ -472,6 +511,10 @@ func OpenAIToAnthropicResponse(resp *OpenAIResponse) *AnthropicResponse {
 			OutputTokens: resp.Usage.CompletionTokens,
 		},
 	}
+	if d := resp.Usage.PromptTokensDetails; d != nil && d.CachedTokens > 0 && d.CachedTokens <= resp.Usage.PromptTokens {
+		out.Usage.InputTokens -= d.CachedTokens
+		out.Usage.CacheReadInputTokens = d.CachedTokens
+	}
 	if out.ID == "msg_" {
 		out.ID = fmt.Sprintf("msg_%d", time.Now().UnixNano())
 	}
@@ -551,10 +594,7 @@ func AnthropicToOpenAIResponse(resp *AnthropicResponse) *OpenAIResponse {
 		Object:  "chat.completion",
 		Created: time.Now().Unix(),
 		Model:   resp.Model,
-		Usage: OpenAIUsage{
-			PromptTokens:     resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens,
-			CompletionTokens: resp.Usage.OutputTokens,
-		},
+		Usage:   openAIUsageFromAnthropic(resp.Usage),
 	}
 	if out.ID == "chatcmpl-" {
 		out.ID = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())

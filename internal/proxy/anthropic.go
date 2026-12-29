@@ -30,24 +30,34 @@ type AnthropicMessage struct {
 }
 
 type AnthropicTool struct {
-	Type        string          `json:"type,omitempty"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	Type         string          `json:"type,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema,omitempty"`
+	CacheControl *CacheControl   `json:"cache_control,omitempty"`
 }
 
+// CacheControl marks a prompt-cache breakpoint: Anthropic caches the
+// prompt prefix up to and including the block that carries it.
+type CacheControl struct {
+	Type string `json:"type"`
+}
+
+func ephemeral() *CacheControl { return &CacheControl{Type: "ephemeral"} }
+
 type AnthropicBlock struct {
-	Type      string                `json:"type"`
-	Text      string                `json:"text,omitempty"`
-	Thinking  string                `json:"thinking,omitempty"`
-	Signature string                `json:"signature,omitempty"`
-	ID        string                `json:"id,omitempty"`
-	Name      string                `json:"name,omitempty"`
-	Input     json.RawMessage       `json:"input,omitempty"`
-	ToolUseID string                `json:"tool_use_id,omitempty"`
-	Content   json.RawMessage       `json:"content,omitempty"`
-	IsError   bool                  `json:"is_error,omitempty"`
-	Source    *AnthropicImageSource `json:"source,omitempty"`
+	Type         string                `json:"type"`
+	Text         string                `json:"text,omitempty"`
+	Thinking     string                `json:"thinking,omitempty"`
+	Signature    string                `json:"signature,omitempty"`
+	ID           string                `json:"id,omitempty"`
+	Name         string                `json:"name,omitempty"`
+	Input        json.RawMessage       `json:"input,omitempty"`
+	ToolUseID    string                `json:"tool_use_id,omitempty"`
+	Content      json.RawMessage       `json:"content,omitempty"`
+	IsError      bool                  `json:"is_error,omitempty"`
+	Source       *AnthropicImageSource `json:"source,omitempty"`
+	CacheControl *CacheControl         `json:"cache_control,omitempty"`
 }
 
 type AnthropicImageSource struct {

@@ -280,7 +280,7 @@ func StreamAnthropicToOpenAI(r io.Reader, w io.Writer, model string) error {
 		case "message_start":
 			if chunk.Message != nil {
 				id = "chatcmpl-" + strings.TrimPrefix(chunk.Message.ID, "msg_")
-				usage.InputTokens = chunk.Message.Usage.InputTokens
+				usage = chunk.Message.Usage
 			}
 			if err := start(); err != nil {
 				return err
@@ -355,8 +355,14 @@ func StreamAnthropicToOpenAI(r io.Reader, w io.Writer, model string) error {
 			if chunk.Delta != nil && chunk.Delta.StopReason != "" {
 				finish = openAIStopReason(chunk.Delta.StopReason)
 			}
-			if chunk.Usage != nil {
-				usage.OutputTokens = chunk.Usage.OutputTokens
+			if u := chunk.Usage; u != nil {
+				usage.OutputTokens = u.OutputTokens
+				// Newer API versions repeat the input counts here.
+				if u.InputTokens > 0 || u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0 {
+					usage.InputTokens = u.InputTokens
+					usage.CacheReadInputTokens = u.CacheReadInputTokens
+					usage.CacheCreationInputTokens = u.CacheCreationInputTokens
+				}
 			}
 		case "message_stop":
 			if err := out.writeOpenAI(map[string]any{
@@ -378,11 +384,7 @@ func StreamAnthropicToOpenAI(r io.Reader, w io.Writer, model string) error {
 				"created": 0,
 				"model":   respModel,
 				"choices": []any{},
-				"usage": map[string]any{
-					"prompt_tokens":     usage.InputTokens,
-					"completion_tokens": usage.OutputTokens,
-					"total_tokens":      usage.InputTokens + usage.OutputTokens,
-				},
+				"usage":   openAIUsageFromAnthropic(usage),
 			}); err != nil {
 				return err
 			}
