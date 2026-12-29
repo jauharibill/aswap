@@ -1,3 +1,5 @@
 /bin/
 /dist/
 site/dist/
+
+.commandcode/
