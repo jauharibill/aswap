@@ -167,7 +167,7 @@ func TestOpenAIRequestToAnthropic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.MaxTokens != 800 || string(out.System) != `"be brief"` {
+	if sys, _ := decodeAnthropicSystem(out.System); out.MaxTokens != 800 || sys != "be brief" {
 		t.Fatalf("max/system: %+v", out)
 	}
 	if len(out.StopSequences) != 1 || out.StopSequences[0] != "END" {
@@ -468,5 +468,66 @@ func TestNoKeyMessageNamesProvidersWithoutADefaultModel(t *testing.T) {
 	msg := r.NoKeyMessage()
 	if msg == "" || !strings.Contains(msg, "pat") || !strings.Contains(msg, "default_model") {
 		t.Fatalf("message = %q, want it to name pat and default_model", msg)
+	}
+}
+
+func TestOpenAIRequestToAnthropicMarksCacheBreakpoints(t *testing.T) {
+	body := []byte(`{
+	  "model":"claude-x",
+	  "messages":[
+	    {"role":"system","content":"sys"},
+	    {"role":"user","content":"one"},
+	    {"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"get","arguments":"{}"}}]},
+	    {"role":"tool","tool_call_id":"c1","content":"res"},
+	    {"role":"assistant","content":"two"}
+	  ],
+	  "tools":[{"type":"function","function":{"name":"a"}},{"type":"function","function":{"name":"b"}}]
+	}`)
+	req, err := ParseOpenAIRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := OpenAIToAnthropic(req, "claude-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, _ := json.Marshal(out)
+	if n := strings.Count(string(enc), `"cache_control"`); n != 4 {
+		t.Fatalf("want 4 breakpoints (API max), got %d: %s", n, enc)
+	}
+	if out.Tools[0].CacheControl != nil || out.Tools[1].CacheControl == nil {
+		t.Fatalf("only the last tool is marked: %+v", out.Tools)
+	}
+	var sys []AnthropicBlock
+	if json.Unmarshal(out.System, &sys) != nil || len(sys) != 1 || sys[0].CacheControl == nil {
+		t.Fatalf("system: %s", out.System)
+	}
+	last, _ := decodeAnthropicContent(out.Messages[len(out.Messages)-1].Content)
+	if last[len(last)-1].CacheControl == nil {
+		t.Fatalf("last message unmarked: %+v", last)
+	}
+	// the user turn before it (tool_result) carries the second marker,
+	// the assistant tool_use turn between them does not
+	prev, _ := decodeAnthropicContent(out.Messages[2].Content)
+	mid, _ := decodeAnthropicContent(out.Messages[1].Content)
+	if prev[0].CacheControl == nil || mid[0].CacheControl != nil {
+		t.Fatalf("user marker: prev=%+v mid=%+v", prev, mid)
+	}
+	// billing header still goes first and keeps the system marker
+	inj := string(injectBillingHeader(enc))
+	if !strings.Contains(inj, `x-anthropic-billing-header`) || strings.Count(inj, `"cache_control"`) != 4 {
+		t.Fatalf("billing injection: %s", inj)
+	}
+}
+
+func TestCacheUsageTranslations(t *testing.T) {
+	anth := &AnthropicResponse{ID: "msg_1", Usage: AnthropicUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 900, CacheCreationInputTokens: 90}}
+	oa := AnthropicToOpenAIResponse(anth)
+	if oa.Usage.PromptTokens != 1000 || oa.Usage.TotalTokens != 1005 || oa.Usage.PromptTokensDetails == nil || oa.Usage.PromptTokensDetails.CachedTokens != 900 {
+		t.Fatalf("anthropic->openai usage: %+v", oa.Usage)
+	}
+	back := OpenAIToAnthropicResponse(oa)
+	if back.Usage.InputTokens != 100 || back.Usage.CacheReadInputTokens != 900 {
+		t.Fatalf("openai->anthropic usage: %+v", back.Usage)
 	}
 }
