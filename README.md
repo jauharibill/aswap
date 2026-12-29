@@ -196,7 +196,10 @@ aswap provider add aihubmix --pick # choose the default and the routed models
 
 `--pick` fills `--default-model` (the model `round-robin` asks this provider
 for) and `--models` (the names an explicit `aihubmix/<model>` request may
-use).
+use). Model ids that already contain a slash, such as an aggregator's
+`deepseek/deepseek-v4.1-flash`, are kept whole: `round-robin` still
+qualifies them with their provider, and a model whose first segment matches
+an unusable provider goes to a usable provider that lists it verbatim.
 
 `round-robin` has two tiers. Requests rotate across your Claude Code logins
 first; only when they fail or are rate limited does a request fall back to
