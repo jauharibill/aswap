@@ -302,6 +302,56 @@ func TestImplicitRoundRobinUsesProvidersWithKeys(t *testing.T) {
 	}
 }
 
+func TestImplicitRoundRobinQualifiesVendorPrefixedModels(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("RR_CC", "kc")
+	r := NewResolver([]config.Provider{
+		{
+			Name: "commandcode", Type: "openai", BaseURL: "https://cc.test/v1", APIKeyEnv: "RR_CC",
+			Models: []string{"deepseek/deepseek-v4.1-flash", "Qwen/Qwen3.8-Flash"}, DefaultModel: "deepseek/deepseek-v4.1-flash",
+		},
+	})
+	targets, err := r.ResolveAlias(DefaultAlias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	if got := targets[0]; got.Provider.Name != "commandcode" || got.Model != "deepseek/deepseek-v4.1-flash" ||
+		got.Target != "commandcode/deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("target = %+v, want commandcode's literal slash model", got)
+	}
+}
+
+func TestResolveSlashModelUsesUsableLiteralProvider(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("CC_KEY", "kc")
+	r := NewResolver([]config.Provider{
+		{
+			Name: "commandcode", Type: "openai", BaseURL: "https://cc.test/v1", APIKeyEnv: "CC_KEY",
+			Models: []string{"deepseek/deepseek-v4.1-flash", "Qwen/Qwen3.8-Flash"},
+		},
+	})
+	p, model, err := r.Resolve("deepseek/deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "commandcode" || model != "deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("resolved to %s %q, want commandcode's literal slash model", p.Name, model)
+	}
+
+	// With no literal match elsewhere, a known prefix still names its
+	// provider so the error explains which credential is missing.
+	p, model, err = r.Resolve("deepseek/deepseek-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "deepseek" || model != "deepseek-chat" {
+		t.Fatalf("resolved to %s %q, want the explicit deepseek prefix", p.Name, model)
+	}
+}
+
 func TestExplicitAliasBeatsImplicitRoundRobin(t *testing.T) {
 	t.Setenv("RR_A", "ka")
 	r := NewResolver([]config.Provider{

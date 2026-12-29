@@ -446,3 +446,54 @@ func TestAliasFallsThroughOnQuotaBadRequest(t *testing.T) {
 		t.Fatalf("calls = %d/%d, want 1/3 (quota 400 cooled after the first request)", callsA.Load(), callsB.Load())
 	}
 }
+
+// An aggregator's vendor-prefixed model id (deepseek/...) must not be
+// mistaken for the keyless built-in deepseek provider when the quota
+// limited providers before it fall through to it.
+func TestImplicitRoundRobinFallsThroughToSlashModelProvider(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	limited := func(calls *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = io.WriteString(w, `{"error":{"message":"quota exhausted"}}`)
+		}))
+	}
+	var callsA, callsB, callsCC atomic.Int32
+	a := limited(&callsA)
+	defer a.Close()
+	b := limited(&callsB)
+	defer b.Close()
+	ccModel := make(chan string, 1)
+	cc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsCC.Add(1)
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ccModel <- req.Model
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-cc","model":"deepseek/deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer cc.Close()
+
+	s := NewServer([]config.Provider{
+		{Name: "a", Type: "openai", BaseURL: a.URL, APIKey: "ka", Models: []string{"a-*"}, DefaultModel: "a-1"},
+		{Name: "b", Type: "openai", BaseURL: b.URL, APIKey: "kb", Models: []string{"b-*"}, DefaultModel: "b-1"},
+		{Name: "commandcode", Type: "openai", BaseURL: cc.URL, APIKey: "kcc", Models: []string{"deepseek/deepseek-v4.1-flash"}, DefaultModel: "deepseek/deepseek-v4.1-flash"},
+	}, nil)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	resp, body := post(t, ts.URL+"/v1/chat/completions",
+		`{"model":"round-robin","messages":[{"role":"user","content":"x"}]}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"content":"ok"`) {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if got := <-ccModel; got != "deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("commandcode received model %q", got)
+	}
+	if callsA.Load() != 1 || callsB.Load() != 1 || callsCC.Load() != 1 {
+		t.Fatalf("calls = %d/%d/%d, want 1/1/1", callsA.Load(), callsB.Load(), callsCC.Load())
+	}
+}

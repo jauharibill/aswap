@@ -215,7 +215,10 @@ func (r *Resolver) defaultRoundRobin() []string {
 			continue
 		}
 		target := model
-		if !strings.Contains(model, "/") {
+		if !strings.HasPrefix(model, p.Name+"/") {
+			// Always qualify with the provider: an aggregator's model ids
+			// often contain a vendor slash (deepseek/..., Qwen/...), and a
+			// bare id would be read as another provider's name.
 			target = p.Name + "/" + model
 		}
 		entries = append(entries, entry{tier: p.Tier(), target: target})
@@ -389,9 +392,26 @@ func (r *Resolver) Resolve(model string) (config.Provider, string, error) {
 	}
 	if name, rest, ok := strings.Cut(model, "/"); ok && rest != "" {
 		for _, p := range r.providers {
-			if p.Name == name {
-				return p, rest, nil
+			if p.Name != name {
+				continue
 			}
+			if !r.usable(p) {
+				// A keyless provider can still share its name with the
+				// first segment of an aggregator's literal model id
+				// (deepseek/deepseek-v4.1-flash on commandcode). Prefer a
+				// usable provider that lists the whole id verbatim.
+				for _, q := range r.providers {
+					if q.Name == p.Name || !r.usable(q) {
+						continue
+					}
+					for _, pattern := range q.Models {
+						if pattern == model {
+							return q, model, nil
+						}
+					}
+				}
+			}
+			return p, rest, nil
 		}
 	}
 	// Prefer a provider that can serve the request now (a key is set,
