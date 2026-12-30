@@ -285,9 +285,14 @@ func OpenAIToAnthropic(req *OpenAIRequest, model string) (*AnthropicRequest, err
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
+		desc := t.Function.Description
+		schema, variants := flattenToolSchema(schema)
+		if variants > 1 {
+			desc += variantsNote(variants)
+		}
 		out.Tools = append(out.Tools, AnthropicTool{
 			Name:        t.Function.Name,
-			Description: t.Function.Description,
+			Description: desc,
 			InputSchema: schema,
 		})
 	}
